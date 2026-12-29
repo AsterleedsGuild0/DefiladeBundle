@@ -47,5 +47,5 @@ jobs:
           sha256sum --check SHA256SUMS.txt
           unzip -tq "DefiladeBundle-$TAG.zip"
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --prerelease --latest=false --title "Defilade 整合包 $TAG" --notes-file notes.md \
-            "DefiladeBundle-$TAG.zip" SHA256SUMS.txt
+            --latest --title "Defilade 整合包 $TAG" --notes-file notes.md \
+            "DefiladeBundle-$TAG.zip" SHA256SUMS.txt versions.json
