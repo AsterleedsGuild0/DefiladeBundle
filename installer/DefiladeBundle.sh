@@ -52,9 +52,16 @@ version=$(<"$src/version.txt")
 [[ $version =~ $pattern ]] || die '整合包版本无效，请重新解压。'
 printf 'Defilade 整合包 %s\n游戏目录：%s\n' "$version" "$PWD"
 if [[ -z $action ]]; then
-    printf '%s\n' '[1] 安装或更新整合包' '[2] 卸载整合包的 MOD，保留 DFL 和配置' '[3] 完全卸载并恢复原版游戏' '[0] 退出，不改动任何文件。'
-    read -rp '请关闭游戏后输入数字并按回车: ' choice
-    case $choice in 1) action=install;; 2) action=uninstall;; 3) action=restore;; 0) exit 0;; *) exit 1;; esac
+    printf '%s\n' '[1] 安装或更新整合包' '[2] 卸载整合包的 MOD，保留 DFL 和配置' '[3] 完全卸载并恢复原版游戏' '[4] 打开战报分析工具' '[0] 退出，不改动任何文件。'
+    read -rp '请输入数字并按回车: ' choice
+    case $choice in 1) action=install;; 2) action=uninstall;; 3) action=restore;; 4) action=reports;; 0) exit 0;; *) exit 1;; esac
+fi
+page=BattleReports.html
+if [[ $action == reports ]]; then
+    [[ -f $page ]] || die '未找到战报页面，请先选择 1 安装或更新整合包。'
+    if command -v xdg-open >/dev/null; then exec xdg-open "$PWD/$page"; fi
+    if command -v gio >/dev/null; then exec gio open "$PWD/$page"; fi
+    die "请用浏览器打开 $PWD/$page"
 fi
 if command -v pgrep >/dev/null && pgrep -xi Defilade.exe >/dev/null; then die '请先关闭游戏。'; fi
 [[ $src/ != "$(pwd -P)/"* ]] || die '请在游戏目录外解压。'
@@ -67,6 +74,17 @@ read_mods() {
     for mod in "${ids[@]}"; do [[ $mod =~ ^[a-zA-Z0-9_-]+$ ]] || die '插件清单无效。'; done
 }
 for path in "$state" dfl dfl/plugins "$dll" "$backup"; do check_dir "$path"; done
+check_dir "$page"
+[[ ! -d $page ]] || die '战报路径被文件夹占用，未修改游戏。'
+report_origin=''
+restore_report() {
+    [[ -n $report_origin && -f $state/report-installed.txt ]] || return 0
+    local installed
+    installed=$(<"$state/report-installed.txt")
+    [[ ! -e $page || $(digest "$page") == "${installed,,}" ]] || die '战报页面已被修改，请先移走 BattleReports.html，再卸载。'
+    if [[ -f $report_origin/$page ]]; then cp "$report_origin/$page" "$page"; else rm -f -- "$page"; fi
+    rm -- "$state/report-installed.txt"
+}
 versions=()
 declare -A first_mod=()
 if [[ -e $state ]]; then
@@ -77,6 +95,11 @@ if [[ -e $state ]]; then
         [[ $v =~ $pattern ]] || die '备份记录无效，已停止。'
         dir=$state/$v
         check_dir "$dir"
+        if [[ -z $report_origin && -f $dir/report.txt ]]; then
+            report_origin=$dir
+            prior=$(<"$dir/report.txt")
+            [[ $prior == - || $(digest "$dir/$page") == "${prior,,}" ]] || die '战报页面备份校验失败，已停止。'
+        fi
         if [[ $action != uninstall ]]; then
             saved_hash=$(digest "$dir/$dll")
             [[ $saved_hash == "$original" || $saved_hash == "$loader" ]] || die "备份 DLL 校验失败：$v"
@@ -93,6 +116,7 @@ if [[ $action == uninstall || $action == restore ]]; then
     ((${#versions[@]})) || die '没有找到本工具的备份，未改动游戏。手动安装的旧版请按 INSTALL.md 卸载。'
     for id in "${!first_mod[@]}"; do check_dir "dfl/plugins/$id"; done
     if [[ $action == uninstall ]]; then
+        restore_report
         for id in "${!first_mod[@]}"; do rm -rf -- "dfl/plugins/$id"; done
         echo '整合包 MOD 已移除。已保留 DFL、配置和备份。以后可以选 1 重装，或选 3 恢复原版。'
         exit 0
@@ -107,6 +131,7 @@ if [[ $action == uninstall || $action == restore ]]; then
         id=$(basename "$plugin")
         [[ -n ${first_mod[$id]:-} ]] || die "发现其他插件 $id。为避免使它失效，已停止。请选择 2 保留 DFL。"
     done
+    restore_report
     for id in "${!first_mod[@]}"; do
         target=dfl/plugins/$id
         saved=${first_mod[$id]}/plugins/$id
@@ -137,8 +162,9 @@ if [[ $action == uninstall || $action == restore ]]; then
     echo '已恢复原版 DLL，游戏不再加载 MOD。安装前已有的插件文件和改过的配置已保留。'
     exit 0
 fi
-[[ $action == install ]] || die '请选择 install、uninstall 或 restore。'
+[[ $action == install ]] || die '请选择 install、uninstall、restore 或 reports。'
 read_mods "$src"
+if [[ " ${ids[*]} " == *' battle_reports '* && ! -f $src/$page ]]; then die '缺少 BattleReports.html，请完整解压整合包。'; fi
 for id in "${ids[@]}"; do
     check_dir "dfl/plugins/$id"
     [[ -f $src/dfl/plugins/$id/plugin.json && -f $src/dfl/plugins/$id/main.gd ]] || die "插件不完整：$id"
@@ -174,6 +200,14 @@ if ((${#versions[@]} == 0)) || [[ ${versions[-1]} != "$version" ]]; then
             printf '%s %s\n' "$sum" "$file" >> "$dir/added.txt"
         fi
     done
+    if [[ -f $src/$page ]]; then
+        prior=-
+        if [[ -f $page ]]; then
+            cp "$page" "$dir/"
+            prior=$(digest "$dir/$page")
+        fi
+        printf '%s' "$prior" > "$dir/report.txt"
+    fi
     printf '%s\n' "$version" >> "$history"
 else
     cmp -s "$dir/mods.txt" "$src/mods.txt" || die '同一版本的插件清单不一致，已停止。'
@@ -190,4 +224,8 @@ for id in "${ids[@]}"; do
     cp -R "$src/dfl/plugins/$id" dfl/plugins/
 done
 if $fresh; then cp "$dll" "$backup"; cp "$src/$dll" "$dll"; fi
+if [[ -f $src/$page ]]; then
+    cp "$src/$page" "$page"
+    digest "$page" > "$state/report-installed.txt"
+fi
 echo "安装完成。卸载时需要此备份，请勿删除：$PWD/$dir"

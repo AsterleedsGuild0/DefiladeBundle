@@ -1,5 +1,5 @@
 ﻿#requires -Version 5.1
-param([ValidateSet('install','uninstall','restore')][string]$Action, [string]$Game)
+param([ValidateSet('install','uninstall','restore','reports')][string]$Action, [string]$Game)
 $ErrorActionPreference = 'Stop'
 function Find-Games($steam) {
     if (!$steam) { return }
@@ -59,14 +59,22 @@ $pattern = '^v[0-9]+\.[0-9]+\.[0-9]+$'
 if ($version -cnotmatch $pattern) { throw '整合包版本无效，请重新解压。' }
 Write-Host "Defilade 整合包 $version`n游戏目录：$Game"
 if (!$Action) {
-    Write-Host "[1] 安装或更新整合包`n[2] 卸载整合包的 MOD，保留 DFL 和配置`n[3] 完全卸载并恢复原版游戏`n[0] 退出，不改动任何文件。"
-    switch (Read-Host '请关闭游戏后输入数字并按回车') {
+    Write-Host "[1] 安装或更新整合包`n[2] 卸载整合包的 MOD，保留 DFL 和配置`n[3] 完全卸载并恢复原版游戏`n[4] 打开战报分析工具`n[0] 退出，不改动任何文件。"
+    switch (Read-Host '请输入数字并按回车') {
         '1' { $Action = 'install' }
         '2' { $Action = 'uninstall' }
         '3' { $Action = 'restore' }
+        '4' { $Action = 'reports' }
         '0' { exit 0 }
         default { exit 1 }
     }
+}
+$page = 'BattleReports.html'
+$report = "$Game/$page"
+if ($Action -eq 'reports') {
+    if (!(Test-Path -LiteralPath $report -PathType Leaf)) { throw '未找到战报页面，请先选择 1 安装或更新整合包。' }
+    Start-Process -FilePath $report
+    return
 }
 if (Get-Process Defilade -ErrorAction SilentlyContinue) { throw '请先关闭游戏。' }
 if ($PSScriptRoot -eq $Game -or $PSScriptRoot.StartsWith("$Game\", [StringComparison]::OrdinalIgnoreCase)) { throw '请在游戏目录外解压。' }
@@ -83,6 +91,21 @@ Check-Directory $root
 Check-Directory "$root/plugins"
 Check-Directory $dll
 Check-Directory $backup
+Check-Directory $report
+if (Test-Path -LiteralPath $report -PathType Container) { throw '战报路径被文件夹占用，未修改游戏。' }
+$reportOrigin = $null
+function Restore-Report {
+    if (!$reportOrigin -or !(Exists "$state/report-installed.txt")) { return }
+    if ((Exists $report) -and (Digest $report) -ne [IO.File]::ReadAllText("$state/report-installed.txt").Trim()) {
+        throw '战报页面已被修改，请先移走 BattleReports.html，再卸载。'
+    }
+    if (Exists "$reportOrigin/$page") {
+        [IO.File]::Copy("$reportOrigin/$page", $report, $true)
+    } elseif (Exists $report) {
+        Remove-Item -LiteralPath $report
+    }
+    Remove-Item -LiteralPath "$state/report-installed.txt"
+}
 $versions = @()
 $firstMod = @{}
 if (Exists $state) {
@@ -92,6 +115,11 @@ if (Exists $state) {
     foreach ($v in $versions) {
         $dir = "$state/$v"
         Check-Directory $dir
+        if (!$reportOrigin -and (Exists "$dir/report.txt")) {
+            $reportOrigin = $dir
+            $prior = [IO.File]::ReadAllText("$dir/report.txt").Trim()
+            if ($prior -ne '-' -and (Digest "$dir/$page") -ne $prior) { throw '战报页面备份校验失败，已停止。' }
+        }
         if ($Action -ne 'uninstall' -and (Digest "$dir/$name") -notin @($original,$hash)) { throw "备份 DLL 校验失败：$v" }
         foreach ($id in Read-Mods $dir) {
             if (!$firstMod.ContainsKey($id)) { $firstMod[$id] = $dir }
@@ -105,6 +133,7 @@ if ($Action -ne 'install') {
     if (!$versions.Count) { throw '没有找到本工具的备份，未改动游戏。手动安装的旧版请按 INSTALL.md 卸载。' }
     foreach ($id in $firstMod.Keys) { Check-Directory "$root/plugins/$id" }
     if ($Action -eq 'uninstall') {
+        Restore-Report
         foreach ($id in $firstMod.Keys) {
             $target = "$root/plugins/$id"
             if (Exists $target) { Remove-Item -LiteralPath $target -Recurse -Force }
@@ -124,6 +153,7 @@ if ($Action -ne 'install') {
             if (!$firstMod.ContainsKey($p.Name)) { throw "发现其他插件 $($p.Name)。为避免使它失效，已停止。请选择 2 保留 DFL。" }
         }
     }
+    Restore-Report
     foreach ($id in $firstMod.Keys) {
         $target = "$root/plugins/$id"
         $saved = "$($firstMod[$id])/plugins/$id"
@@ -152,6 +182,8 @@ if ($Action -ne 'install') {
     return
 }
 $ids = @(Read-Mods $PSScriptRoot)
+$hasPage = Test-Path -LiteralPath "$PSScriptRoot/$page" -PathType Leaf
+if ('battle_reports' -in $ids -and !$hasPage) { throw '缺少 BattleReports.html，请完整解压整合包。' }
 foreach ($id in $ids) {
     Check-Directory "$root/plugins/$id"
     if (!(Exists "$PSScriptRoot/dfl/plugins/$id/plugin.json") -or !(Exists "$PSScriptRoot/dfl/plugins/$id/main.gd")) { throw "插件不完整：$id" }
@@ -181,6 +213,14 @@ if ($version -notin $versions) {
     }
     [IO.File]::WriteAllText("$dir/existing.txt", ($existing -join "`n"))
     [IO.File]::WriteAllText("$dir/added.txt", ($added -join "`n"))
+    if ($hasPage) {
+        $prior = '-'
+        if (Exists $report) {
+            [IO.File]::Copy($report, "$dir/$page")
+            $prior = Digest "$dir/$page"
+        }
+        [IO.File]::WriteAllText("$dir/report.txt", $prior)
+    }
     [IO.File]::AppendAllText($history, "$version`n")
 }
 MakeDir "$root/plugins"
@@ -197,5 +237,9 @@ foreach ($id in $ids) {
 if ($fresh) {
     Copy-Item -LiteralPath $dll -Destination $backup
     Copy-Item -LiteralPath "$PSScriptRoot/$name" -Destination $dll -Force
+}
+if ($hasPage) {
+    [IO.File]::Copy("$PSScriptRoot/$page", $report, $true)
+    [IO.File]::WriteAllText("$state/report-installed.txt", (Digest $report))
 }
 Write-Host "安装完成。卸载时需要此备份，请勿删除：$dir"
