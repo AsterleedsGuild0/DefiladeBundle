@@ -25,7 +25,7 @@ foreach ($c in $components) {
     if (!$c.digest) { throw "Missing asset or digest: $($c.zip)" }
     $notes += "- [$($c.repo) $($c.tag)]($($r.html_url))"
 }
-$versions = [ordered]@{ dfl = $rev; mods = @($components | Sort-Object id | ForEach-Object { "$($_.repo):$($_.id)@$($_.tag)" }) }
+$versions = [ordered]@{ dfl = $rev; installer = $config.installerVersion; mods = @($components | Sort-Object id | ForEach-Object { "$($_.repo):$($_.id)@$($_.tag)" }) }
 $manifest = $versions | ConvertTo-Json -Compress
 $latest = Releases $bundleRepo | Where-Object { !$_.prerelease } | Sort-Object published_at -Descending | Select-Object -First 1
 $previous = $null
@@ -51,6 +51,9 @@ try {
     $core = "$tmp/source/packages/core/files"
     if ((Get-FileHash "$core/$dll").Hash -ne '55F0291CB5DB3ACDF8F57B837BF2332F3E26AF5407CF5812D0FA62BDABD56EE7') { throw 'Unexpected DFL DLL' }
     Copy-Item "$core/$dll", "$PSScriptRoot/INSTALL.md" $stage
+    foreach ($ext in 'bat','ps1','sh') {
+        Copy-Item "$PSScriptRoot/installer/DefiladeBundle.$ext" $stage
+    }
     Copy-Item "$tmp/source/LICENSE" "$stage/docs/DFL-LICENSE"
     Copy-Item "$core/dfl/*" "$stage/dfl"
     & "$PSScriptRoot/register-game.ps1" -Loader "$stage/dfl"

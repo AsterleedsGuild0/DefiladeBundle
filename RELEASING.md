@@ -1,6 +1,6 @@
 # 自动发布
 
-每小时第 17 分钟、推送 main 或手动运行 Actions 时，检查各仓库最新公开 Release（含预发布）。正式整合包从 `v1.0.0` 开始，以上次正式版的 `versions.json` 为准。只有插件增删、来源或版本变化、DFL 固定提交变化时才发布并设为 Latest。调整顺序、修改说明或重复运行不会发版。
+每小时第 17 分钟、推送 main 或手动运行 Actions 时检查各仓库最新公开 Release（含预发布）。以上次正式版的 `versions.json` 为准。插件增删、来源或版本变化、DFL 固定提交变化或安装工具升级时发布并设为 Latest。修改安装脚本后递增 `bundle.json` 的 `installerVersion`。调整顺序、修改说明或重复运行不会发版。
 
 同一版本线自动递增末位。要启用新版本线，将 `bundle.json` 的 `versionLine` 调高，例如 `1.1`，下次组件变化时从 `v1.1.0` 开始。请保留正式版的 `versions.json` 附件。
 
