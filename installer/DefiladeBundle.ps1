@@ -8,10 +8,40 @@ if (!$Action) {
         default { exit 1 }
     }
 }
+function Find-Games($steam) {
+    if (!$steam) { return }
+    $vdf = "$steam/steamapps/libraryfolders.vdf"
+    $libraries = @($steam)
+    if (Test-Path -LiteralPath $vdf -PathType Leaf) {
+        foreach ($line in Get-Content -LiteralPath $vdf -Encoding UTF8) {
+            if ($line -match '^\s*"path"\s+"([^"]+)"') { $libraries += $Matches[1].Replace('\\','\') }
+        }
+    }
+    foreach ($lib in $libraries) {
+        $apps = "$lib/steamapps"
+        $manifest = "$apps/appmanifest_5246700.acf"
+        $folder = 'Defilade'
+        if (Test-Path -LiteralPath $manifest -PathType Leaf) {
+            foreach ($line in Get-Content -LiteralPath $manifest -Encoding UTF8) {
+                if ($line -match '^\s*"installdir"\s+"([^"/\\]+)"') { $folder = $Matches[1]; break }
+            }
+        }
+        $candidate = "$apps/common/$folder"
+        if (Test-Path -LiteralPath "$candidate/Defilade.exe" -PathType Leaf) {
+            (Get-Item -LiteralPath $candidate).FullName
+        }
+    }
+}
 if (!$Game) {
     $steam = (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue).SteamPath
-    $Game = "$steam/steamapps/common/Defilade"
-    if (!(Test-Path -LiteralPath "$Game/Defilade.exe")) { $Game = (Read-Host '输入 Defilade.exe 所在文件夹').Trim('"') }
+    if (!$steam) { $steam = (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Valve\Steam' -ErrorAction SilentlyContinue).InstallPath }
+    $games = @(Find-Games $steam | Sort-Object -Unique)
+    if ($games.Count -eq 1) { $Game = $games[0] }
+    else {
+        $games | ForEach-Object { Write-Host $_ }
+        $Game = (Read-Host '输入 Defilade.exe 所在文件夹').Trim('"')
+        if (!$Game) { exit 1 }
+    }
 }
 $Game = (Resolve-Path -LiteralPath $Game).Path
 if (!(Test-Path -LiteralPath "$Game/Defilade.exe") -or (Get-Process Defilade -ErrorAction SilentlyContinue)) { throw '请选择正确的游戏目录并关闭游戏。' }

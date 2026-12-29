@@ -9,11 +9,38 @@ if [[ -z $action ]]; then
     read -rp '1 安装或更新，2 卸载（请先关闭游戏）: ' choice
     case $choice in 1) action=install;; 2) action=uninstall;; *) exit 1;; esac
 fi
-if [[ -z $game ]]; then
-    for steam in "$HOME/.local/share/Steam" "$HOME/.steam/steam" "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam"; do
-        if [[ -f $steam/steamapps/common/Defilade/Defilade.exe ]]; then game=$steam/steamapps/common/Defilade; break; fi
+find_games() {
+    local steam lib apps manifest folder candidate
+    local -a libraries=()
+    for steam in "${XDG_DATA_HOME:-$HOME/.local/share}/Steam" "$HOME/.steam/steam" "$HOME/.steam/root" "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam"; do
+        [[ -d $steam/steamapps ]] || continue
+        libraries+=("$steam")
+        if [[ -r $steam/steamapps/libraryfolders.vdf ]]; then
+            while IFS= read -r lib; do libraries+=("$lib"); done < <(
+                sed -n 's/^[[:space:]]*"path"[[:space:]]*"\([^"]*\)".*/\1/p' "$steam/steamapps/libraryfolders.vdf"
+            )
+        fi
     done
-    if [[ -z $game ]]; then read -rp '输入 Defilade.exe 所在文件夹: ' game; fi
+    for lib in "${libraries[@]}"; do
+        apps=$lib/steamapps
+        manifest=$apps/appmanifest_5246700.acf
+        folder=''
+        if [[ -r $manifest ]]; then
+            folder=$(sed -n 's/^[[:space:]]*"installdir"[[:space:]]*"\([^"/]*\)".*/\1/p' "$manifest")
+        fi
+        candidate=$apps/common/${folder:-Defilade}
+        if [[ -f $candidate/Defilade.exe ]]; then realpath -- "$candidate"; fi
+    done
+}
+if [[ -z $game ]]; then
+    mapfile -t games < <(find_games | sort -u)
+    if ((${#games[@]} == 1)); then
+        game=${games[0]}
+    else
+        if ((${#games[@]})); then printf '%s\n' "${games[@]}"; fi
+        read -rp '输入 Defilade.exe 所在文件夹: ' game
+        [[ -n $game ]] || exit 1
+    fi
 fi
 [[ -f $game/Defilade.exe ]] || die '请选择正确的游戏目录。'
 if command -v pgrep >/dev/null && pgrep -xi Defilade.exe >/dev/null; then die '请先关闭游戏。'; fi

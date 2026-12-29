@@ -9,7 +9,7 @@
 - Windows：双击 `DefiladeBundle.bat`，无需另装 PowerShell 7。
 - Linux / Steam Deck（Proton，未实机验证）：在解压目录打开终端，运行 `bash DefiladeBundle.sh`。
 
-输入 `1` 安装或更新，`2` 卸载。脚本会查找默认 Steam 库，找不到时请粘贴游戏目录路径。首次安装自动备份原版 DLL，更新保留个人配置。请勿删除 `.DefiladeBundle` 安装记录。
+输入 `1` 安装或更新，`2` 卸载。脚本会自动检查 Steam 登记的所有游戏库，包括其他盘和已挂载的存储卡。找到多份安装或找不到游戏时，请粘贴游戏目录路径。首次安装自动备份原版 DLL，更新保留个人配置。请勿删除 `.DefiladeBundle` 安装记录。
 
 卸载仅处理脚本安装的内容，恢复安装前的同名插件。若仍有其他插件则保留加载器。移出的文件和配置保存在游戏目录下的 `DefiladeBundle-backup-*` 文件夹。旧版手动安装或 DLL 校验不通过时，请按下方说明手动操作。
 
