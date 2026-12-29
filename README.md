@@ -17,6 +17,11 @@
 - **Windows**：双击 `DefiladeBundle.bat`。
 - **Linux / Steam Deck**：使用 Proton 运行 Windows 版游戏，在解压目录打开终端，运行 `bash DefiladeBundle.sh`。尚未在真实 Proton 环境验证。
 
-输入 `1` 安装或更新，输入 `2` 卸载。找不到游戏时，输入 `Defilade.exe` 所在文件夹路径。脚本会备份原版 DLL，请保留游戏目录里的 `.DefiladeBundle` 安装记录。
+脚本自动查找 Steam 游戏目录，手动安装过的插件也能管理。
+
+- `1` 安装或更新，保留个人配置。
+- `2` 仅移除整合包中的 MOD，保留 DFL、配置和其他插件。
+- `3` 恢复原版 DLL，停用全部插件。发现其他插件时会先请你确认。
+- `0` 退出。
 
 [维护者：添加 MOD 与自动发布](RELEASING.md)
