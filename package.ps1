@@ -51,6 +51,7 @@ try {
     $core = "$tmp/source/packages/core/files"
     if ((Get-FileHash "$core/$dll").Hash -ne '55F0291CB5DB3ACDF8F57B837BF2332F3E26AF5407CF5812D0FA62BDABD56EE7') { throw 'Unexpected DFL DLL' }
     Copy-Item "$core/$dll", "$PSScriptRoot/INSTALL.md" $stage
+    [IO.File]::WriteAllText("$stage/version.txt", "$tag`n")
     [IO.File]::WriteAllText("$stage/mods.txt", ($components.id -join "`n") + "`n")
     foreach ($ext in 'bat','ps1','sh') {
         Copy-Item "$PSScriptRoot/installer/DefiladeBundle.$ext" $stage
