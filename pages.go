@@ -17,7 +17,7 @@ import (
 func (a *desktop) plugins() []string {
 	var ids []string
 	for _, id := range slices.Sorted(maps.Keys(a.local.Components)) {
-		if id != coreID {
+		if !isCore(id) {
 			ids = append(ids, id)
 		}
 	}
@@ -25,6 +25,16 @@ func (a *desktop) plugins() []string {
 }
 func (a *desktop) loaderPage() {
 	a.directory()
+	hasSE := a.local.Components[seCore].Version != ""
+	if hasSE && a.local.Revision > 0 {
+		row(func() {
+			ui.Text("加载配置").Style(strong)
+			ui.Spacer()
+			a.button("仅 DFL", func() { a.action(switchMode, coreID) })
+			a.button("仅 DefiladeSE", func() { a.action(switchMode, seCore) })
+			a.button("同时启用", func() { a.action(switchMode, coreID, seCore) })
+		})
+	}
 	ui.Column().Style(card).Children(func() {
 		row(func() {
 			tile(pages[1], blue, blueTint)
@@ -43,13 +53,16 @@ func (a *desktop) loaderPage() {
 				if a.local.Revision > 0 {
 					a.button("完整性检查", func() { a.action("完整性检查") })
 					a.button(repair, func() { a.action(repair, coreID) })
-					a.button("卸载 DFL", func() { a.action(restore, coreID) })
+					a.toggleButton(coreID)
+					a.button("卸载 DFL", func() { a.action(uninstall, coreID) })
 				}
 			})
 		}
 		fold("依赖与文件详情", func() {
 			for _, id := range a.plugins() {
-				ui.Text(a.local.Components[id].Name + " 依赖 DFL")
+				if !isSE(id) {
+					ui.Text(a.local.Components[id].Name + " 依赖 DFL")
+				}
 			}
 			for _, p := range slices.Sorted(maps.Keys(a.dfl.Files)) {
 				ui.Text(p).Style(muted)
@@ -58,6 +71,58 @@ func (a *desktop) loaderPage() {
 				ui.Text("原版 SHA256：" + h).Style(muted)
 			}
 		})
+	})
+	ui.Column().Style(card).Children(func() {
+		row(func() {
+			tile(pages[1], violet, purpleTint)
+			ui.Text("DefiladeSE").Style(strong)
+			ui.Spacer()
+			if hasSE {
+				badge(a.local.Components[seCore].Version, green, greenTint)
+			}
+			a.button("获取安装包", func() { mygo.Shell.OpenExternal("https://www.nexusmods.com/defilade/mods/3?tab=files") })
+		})
+		if a.local.Root != "" {
+			row(func() {
+				ui.PrimaryButton("从 ZIP 安装 / 更新").Disabled(a.busy).OnClick(func() { a.action(localImport) })
+				a.button("导入目录", func() { a.action(localImport, "目录") })
+				if hasSE {
+					a.button("完整性检查", func() { a.action("完整性检查") })
+					a.button("修复 SE", func() { a.action(repair, seCore) })
+					a.toggleButton(seCore)
+					a.button("卸载 SE", func() { a.action(uninstall, seCore) })
+				}
+			})
+		}
+		if hasSE {
+			fold("DefiladeSE 依赖与文件", func() {
+				for _, id := range a.plugins() {
+					if isSE(id) {
+						ui.Text(a.local.Components[id].Name + " 依赖 DefiladeSE")
+					}
+				}
+				for _, name := range slices.Sorted(maps.Keys(a.local.Files)) {
+					if a.local.Files[name].ID == seCore {
+						ui.Text(name).Style(muted)
+					}
+				}
+			})
+		}
+	})
+}
+func (a *desktop) toggleButton(id string) {
+	label := "停用"
+	if a.local.Disabled[id] {
+		label = "启用"
+	}
+	a.button(label+" "+frameworkName(id), func() {
+		var active []string
+		for _, k := range []string{coreID, seCore} {
+			if a.local.Components[k].Version != "" && (k == id) == a.local.Disabled[k] {
+				active = append(active, k)
+			}
+		}
+		a.action(switchMode, active...)
 	})
 }
 func (a *desktop) cleanup() {
@@ -86,7 +151,7 @@ func (a *desktop) cleanup() {
 			if a.local.Root != "" {
 				ui.Text(a.local.Root).Style(muted)
 				if h.Date != "" {
-					ui.Text(fmt.Sprintf("%s    ·    %s    ·    DFL r%d    ·    %d 个 MOD    ·    %d 个受管文件", h.Date, h.Size, a.local.Revision, len(ids), len(a.local.Files)))
+					ui.Text(fmt.Sprintf("%s    ·    %s    ·    %d 个加载器    ·    %d 个 MOD    ·    %d 个受管文件", h.Date, h.Size, len(a.local.Components)-len(ids), len(ids), len(a.local.Files)))
 				}
 				fold("查看受管文件", func() {
 					for _, p := range slices.Sorted(maps.Keys(a.local.Files)) {
@@ -102,7 +167,7 @@ func (a *desktop) cleanup() {
 			name, desc, key string
 			disabled        bool
 			args            []string
-		}{{removeMods, "保留 DFL 和个人配置，之后可重新安装。", pages[0], len(ids) == 0, ids}, {restore, "移除受管 MOD 和 DFL，恢复原版 DLL，保留个人配置。", pages[2], !h.Ready, []string{coreID}}, {clean, "额外删除受管个人配置，包括你修改过的内容。", "trash", h.Blocked || len(a.local.Files) == 0, nil}} {
+		}{{removeMods, "保留加载器和个人配置，之后可重新安装。", pages[0], len(ids) == 0, ids}, {restore, "移除受管 MOD 和加载器，恢复原版 DLL，保留个人配置。", pages[2], !h.Ready, slices.Collect(maps.Keys(a.local.Components))}, {clean, "额外删除受管的多人扩容配置，包括你修改过的内容。", "trash", h.Blocked || len(a.local.Files) == 0, nil}} {
 			ui.Row().Style(card).Children(func() {
 				if op.name == clean {
 					tile(op.key, red, redTint)

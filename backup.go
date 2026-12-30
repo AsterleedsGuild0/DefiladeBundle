@@ -32,7 +32,7 @@ func inspectBackup(s state, d loader) backupInfo {
 	if s.Generation == 0 && hasLegacy(s.Root) {
 		return backupInfo{Title: "检测到旧版整合包", Detail: "核对历史版本、插件和原版备份后，自动接管并清理已验证的旧记录。", Legacy: true}
 	}
-	if s.Revision == 0 {
+	if len(s.Components) == 0 {
 		if len(s.Files) > 0 {
 			return backupInfo{Title: "仅剩个人配置", Detail: "加载器已移除，可以清理剩余的受管配置。"}
 		}
@@ -40,13 +40,7 @@ func inspectBackup(s state, d loader) backupInfo {
 	}
 	info := backupInfo{Title: "原版备份校验失败", Blocked: true}
 	var total int64
-	seen := map[string]bool{}
-	for _, file := range s.Files {
-		h := file.Original
-		if h == "" || seen[h] {
-			continue
-		}
-		seen[h] = true
+	for h := range originals(s) {
 		f, e := verified(s.Root, h)
 		if e != nil {
 			info.Detail = e.Error() + "。请保留现有文件，不要覆盖备份。"
@@ -58,12 +52,12 @@ func inspectBackup(s state, d loader) backupInfo {
 			return info
 		}
 		total += st.Size()
-		if h == s.Files[dll].Original {
+		if info.Date == "" || h == s.Files[dll].Original {
 			info.Date = st.ModTime().Format("2006-01-02 15:04")
 		}
 	}
 	info.Size = byteSize(total)
-	if h, e := current(s.Root, dll); e != nil || h != s.Files[dll].Hash {
+	if h, e := current(s.Root, dll); s.Revision > 0 && (e != nil || h != s.expected(dll)) {
 		info.Title = "游戏 DLL 已改变"
 		info.Detail = "无法确认来源，已阻止还原。请检查 Steam 更新。"
 		if slices.Contains(d.Originals, h) {
@@ -71,7 +65,12 @@ func inspectBackup(s state, d loader) backupInfo {
 		}
 		return info
 	}
-	if e := checkPlugins(s); e != nil {
+	if e := checkSEPlugins(s); e != nil {
+		info.Title = "DefiladeSE 插件检查失败"
+		info.Detail = e.Error()
+		return info
+	}
+	if e := checkPlugins(s); s.Revision > 0 && e != nil {
 		info.Title = "存在未受管的 DFL 插件"
 		info.Detail = e.Error()
 		return info
@@ -81,7 +80,7 @@ func inspectBackup(s state, d loader) backupInfo {
 		info.Detail = e.Error()
 		return info
 	}
-	info.Title = "原版游戏已备份"
+	info.Title = "加载器备份校验通过"
 	info.Detail = "原件与受管文件校验通过，可以还原。"
 	info.Ready = true
 	info.Blocked = false
@@ -134,7 +133,18 @@ func (p *plan) summary() string {
 	}
 	for _, id := range slices.Sorted(maps.Keys(p.next.Components)) {
 		if c := p.next.Components[id]; p.old.Components[id] != c {
-			installed = append(installed, c.Name+" "+c.Version)
+			label := c.Name + " " + c.Version
+			if !isCore(id) {
+				label += " · " + frameworkName(id)
+				meta := p.next.Details[id]
+				if meta.Author != "" {
+					label += " · " + meta.Author
+				}
+				if len(meta.Depends) > 0 {
+					label += " · 依赖 " + strings.Join(meta.Depends, ", ")
+				}
+			}
+			installed = append(installed, label)
 		}
 	}
 	for _, c := range p.changes {
@@ -150,6 +160,23 @@ func (p *plan) summary() string {
 		}
 	}
 	var lines []string
+	for _, id := range []string{coreID, seCore} {
+		if p.next.Components[id].Version == "" {
+			continue
+		}
+		if p.next.Disabled[id] {
+			lines = append(lines, frameworkName(id)+" 已停用，插件不会加载")
+		} else if p.old.Disabled[id] {
+			lines = append(lines, "启用 "+frameworkName(id))
+		}
+	}
+	if f := p.next.Files[seDLL]; f.ID == seCore && p.old.Files[seDLL].ID == "" {
+		if f.Original != "" {
+			lines = append(lines, "将备份并替换现有 Sentry DLL。若已手动安装其他加载器，请取消并先还原原件。")
+		} else {
+			lines = append(lines, "未发现原有 Sentry DLL，卸载时将移除新增 DLL。")
+		}
+	}
 	for _, group := range []struct {
 		name   string
 		values []string
@@ -158,7 +185,7 @@ func (p *plan) summary() string {
 			lines = append(lines, group.name+"    "+strings.Join(group.values, "、"))
 		}
 	}
-	if len(p.changes) > 0 && len(installed)+len(removed)+len(restored) == 0 {
+	if len(p.changes) > 0 && len(installed)+len(removed)+len(restored) == 0 && maps.Equal(p.old.Disabled, p.next.Disabled) {
 		for _, c := range p.changes {
 			other = append(other, c.Path)
 		}

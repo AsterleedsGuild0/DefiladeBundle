@@ -257,6 +257,36 @@ func TestLoaderUpdateNotice(t *testing.T) {
 	}
 }
 
+func TestLoaderFilter(t *testing.T) {
+	a := newDesktop(defaultSettings())
+	a.local.Components[seCore+"tide"] = component{"Low Tide", localSource, "v1.0.0"}
+	a.local.Components[official[0].ID] = component{official[0].Name, "官方", "v1.0.0"}
+	a.items[official[0].ID] = item{Mod: official[0], Latest: candidate{Version: "v1.1.0"}}
+	tt := ui.NewTester(a.view, 940, 640)
+	must(t, tt.Click("全选可见项"))
+	must(t, tt.Click("全部加载器"))
+	must(t, tt.Click("DefiladeSE"))
+	if !tt.HasText("已选 1 / 1") || !tt.HasText("Low Tide") || tt.HasText("多人扩容") || !tt.HasText("可更新  0") {
+		t.Fatal("SE filter included DFL rows or counts")
+	}
+	a.loaderFilter.Set("DFL")
+	a.filter.Set("已安装")
+	tt.Frame()
+	if !tt.HasText("已选 0 / 1") || !tt.HasText("多人扩容") || !tt.HasText("可更新  1") {
+		t.Fatal("hidden selections survived or installed filter was ignored")
+	}
+	a.query.Set("tide")
+	tt.Frame()
+	if !tt.HasText("没有匹配的 MOD") {
+		t.Fatal("search bypassed loader filter")
+	}
+	a.loaderFilter.Set(allLoaders)
+	tt.Frame()
+	if !tt.HasText("Low Tide") || !tt.HasText("全部  4") {
+		t.Fatal("failed to restore all loaders")
+	}
+}
+
 func TestNativeSelection(t *testing.T) {
 	a := newDesktop(defaultSettings())
 	tt := ui.NewTester(a.view, 1060, 720)

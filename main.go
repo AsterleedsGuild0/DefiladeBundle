@@ -28,6 +28,10 @@ func (a *desktop) view() {
 					return a.page.Get()
 				}).Style(s.FontSize(24), s.FontWeight(s.Bold))
 				ui.Spacer()
+				ui.Show(func() bool { return a.page.Get() == pages[0] && a.preview.Get() == nil }, func() {
+					a.button("导入 ZIP", func() { a.action(localImport) })
+					a.button("导入目录", func() { a.action(localImport, "目录") })
+				})
 				ui.Button("").Label("检查更新").Disabled(a.busy).Style(flat).OnClick(a.refresh).Children(func() { icon("refresh"); ui.Text("检查更新") })
 			})
 			ui.Dynamic(func() {
@@ -137,12 +141,19 @@ func (a *desktop) directory() {
 				if a.dfl.hasUpdate(a.local.Revision) {
 					label := fmt.Sprintf("DFL 可更新至 r%d", a.dfl.Revision)
 					ui.Button(label).Label(label).Style(flat, s.NoShrink(true), s.TextColor(amber), s.Background(amberTint)).OnClick(func() { a.page.Set(pages[1]) })
+				} else if a.local.Disabled[coreID] {
+					badge("DFL 已停用", amber, amberTint)
 				} else if a.local.Revision > 0 {
 					badge("DFL 已安装", green, greenTint)
 				} else if hasLegacy(a.local.Root) {
 					badge("旧整合包", amber, amberTint)
 				} else {
 					badge("DFL 未安装", s.Palette.TextMuted, rail)
+				}
+				if a.local.Disabled[seCore] {
+					badge("DefiladeSE 已停用", amber, amberTint)
+				} else if a.local.Components[seCore].Version != "" {
+					badge("DefiladeSE 已安装", green, greenTint)
 				}
 			}
 			if a.local.Root != "" {
@@ -164,10 +175,18 @@ func (a *desktop) directory() {
 		})
 	})
 }
+
+const allLoaders = "全部加载器"
+
 func (a *desktop) mods() {
 	rows := maps.Clone(a.items)
 	for id, c := range a.local.Components {
-		if _, ok := rows[id]; !ok && id != coreID {
+		if isCore(id) {
+			continue
+		}
+		if c.Source == localSource {
+			rows[id] = item{Mod: mod{ID: id, Name: c.Name}, Origin: localSource}
+		} else if _, ok := rows[id]; !ok {
 			rows[id] = item{Mod: mod{ID: id, Name: c.Name}, Origin: "源不可用", Err: "仅可卸载"}
 		}
 	}
@@ -180,7 +199,11 @@ func (a *desktop) mods() {
 			ids = append(ids, id)
 		}
 	}
-	counts := map[string]int{"全部": len(ids)}
+	loaders := []string{allLoaders, frameworkName(coreID), frameworkName(seCore)}
+	counts := map[string]map[string]int{}
+	for _, name := range loaders {
+		counts[name] = map[string]int{}
+	}
 	status := map[string]string{}
 	for _, id := range ids {
 		if a.picks[id] == nil {
@@ -188,18 +211,25 @@ func (a *desktop) mods() {
 		}
 		if c, ok := a.local.Components[id]; ok {
 			status[id] = "已安装"
-			counts["已安装"]++
 			if newer(rows[id].Latest.Version, c.Version) {
 				status[id] = "可更新"
-				counts["可更新"]++
 			}
 		} else {
 			status[id] = "未安装"
 		}
+		for _, name := range []string{allLoaders, frameworkName(id)} {
+			counts[name]["全部"]++
+			if status[id] != "未安装" {
+				counts[name]["已安装"]++
+			}
+			if status[id] == "可更新" {
+				counts[name]["可更新"]++
+			}
+		}
 	}
 	row(func() {
 		for _, tab := range []string{"全部", "已安装", "可更新"} {
-			ui.Button(fmt.Sprintf("%s  %d", tab, counts[tab])).Style(flat, s.TextColor(s.Palette.TextMuted), s.Dynamic(func() s.Attr {
+			ui.Button(func() string { return fmt.Sprintf("%s  %d", tab, counts[a.loaderFilter.Get()][tab]) }).Style(flat, s.TextColor(s.Palette.TextMuted), s.Dynamic(func() s.Attr {
 				if a.filter.Get() == tab {
 					return s.Of(s.TextColor(blue), s.Background(blueTint), s.FontWeight(s.Semibold))
 				}
@@ -207,14 +237,18 @@ func (a *desktop) mods() {
 			})).OnClick(func() { a.filter.Set(tab) })
 		}
 		ui.Spacer()
-		ui.TextInput(a.query).Placeholder("搜索 MOD").Style(s.Width(212))
+		ui.Select(a.loaderFilter, loaders).Style(s.Width(148))
+		ui.TextInput(a.query).Placeholder("搜索 MOD").Style(s.Width(180))
 	})
 	ui.Dynamic(func() {
-		q, filter := strings.ToLower(a.query.Get()), a.filter.Get()
+		q, filter, loader := strings.ToLower(a.query.Get()), a.filter.Get(), a.loaderFilter.Get()
 		var visible []string
 		for _, id := range ids {
 			it := rows[id]
-			if !strings.Contains(strings.ToLower(it.Mod.Name+id), q) || filter == "已安装" && status[id] == "未安装" || filter == "可更新" && status[id] != "可更新" {
+			if loader != allLoaders && frameworkName(id) != loader ||
+				filter == "已安装" && status[id] == "未安装" ||
+				filter == "可更新" && status[id] != "可更新" ||
+				q != "" && !strings.Contains(strings.ToLower(it.Mod.Name+rawID(id)), q) {
 				a.picks[id].Set(false)
 				continue
 			}
@@ -268,6 +302,18 @@ func (a *desktop) modCard(it item, status string) {
 		desc = "记录战斗数据，查看战报"
 		fg, bg = green, greenTint
 	}
+	if installed {
+		meta := a.local.Details[id]
+		if meta.Description != "" {
+			desc = meta.Description
+		}
+		if meta.Author != "" {
+			desc = meta.Author + " · " + desc
+		}
+		if len(meta.Depends) > 0 {
+			desc = "依赖 " + strings.Join(meta.Depends, ", ") + " · " + desc
+		}
+	}
 	v := it.Latest.Version
 	if installed {
 		v = c.Version
@@ -281,6 +327,7 @@ func (a *desktop) modCard(it item, status string) {
 	if strings.Contains(it.Latest.Version, "-") {
 		desc += " · 预发布"
 	}
+	desc = frameworkName(id) + " · " + desc
 	pick := a.picks[id]
 	ui.Row().Style(card, s.Padding(15, 14), s.Gap(12), s.Dynamic(func() s.Attr {
 		if pick.Get() {
@@ -329,7 +376,7 @@ func (a *desktop) modCard(it item, status string) {
 			}
 			if installed {
 				m.Item("打开插件目录").OnClick(func() {
-					p, e := checked(a.local.Root, "dfl/plugins/"+id)
+					p, e := checked(a.local.Root, pluginDir(id))
 					if e == nil {
 						mygo.Shell.OpenPath(p)
 					}
@@ -338,7 +385,7 @@ func (a *desktop) modCard(it item, status string) {
 					m.Item("卸载").OnClick(func() { a.action(uninstall, id) })
 				}
 			}
-			m.Item("复制插件 ID").OnClick(func() { mygo.Clipboard.WriteText(id) })
+			m.Item("复制插件 ID").OnClick(func() { mygo.Clipboard.WriteText(rawID(id)) })
 		})
 	})
 }

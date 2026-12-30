@@ -9,8 +9,8 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 )
@@ -31,6 +31,7 @@ type desktop struct {
 	update                            candidate
 	games                             []string
 	page, status, query, filter, game *ui.Signal[string]
+	loaderFilter                      *ui.Signal[string]
 	busy, editing                     *ui.Signal[bool]
 	health                            *ui.Signal[backupInfo]
 	activity                          *ui.Signal[[]event]
@@ -49,6 +50,7 @@ func defaultSettings() settings {
 func newDesktop(c settings) *desktop {
 	d, _ := parseLoader(baseline)
 	a := &desktop{cfg: c, dfl: d, items: map[string]item{}, local: empty(""), picks: map[string]*ui.Signal[bool]{}, page: ui.NewSignal(pages[0]), status: ui.NewSignal("就绪"), game: ui.NewSignal(c.Game), query: ui.NewSignal(""), filter: ui.NewSignal("全部"), busy: ui.NewSignal(false), editing: ui.NewSignal(false), revision: ui.NewSignal(0), progress: ui.NewSignal(-1.0)}
+	a.loaderFilter = ui.NewSignal(allLoaders)
 	a.health = ui.NewSignal(backupInfo{Title: "尚未选择游戏"})
 	a.activity = ui.NewSignalFunc([]event(nil), nil)
 	a.sourceInfo = map[string]string{}
@@ -297,6 +299,18 @@ func (a *desktop) action(action string, ids ...string) {
 			return reload, "事务已恢复", e
 		}
 		requested := action
+		if action == localImport {
+			directory := len(ids) > 0 && ids[0] == "目录"
+			title := "选择 MOD 或 DefiladeSE 安装包（可多选 ZIP）"
+			if directory {
+				title = "选择已解压的 MOD 或加载器目录"
+			}
+			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Directory: directory, Multiple: true, Title: title})
+			if err != nil || len(paths) == 0 {
+				return nil, "已取消", err
+			}
+			ids = paths
+		}
 		if action == restore || action == removeMods {
 			action = uninstall
 		}
@@ -304,15 +318,15 @@ func (a *desktop) action(action string, ids ...string) {
 		if e != nil {
 			return nil, "", e
 		}
-		if len(p.changes) == 0 && action != migrate && maps.Equal(p.next.Files, s.Files) && maps.Equal(p.next.Components, s.Components) {
+		if len(p.changes) == 0 && action != migrate && maps.Equal(p.next.Files, s.Files) && maps.Equal(p.next.Components, s.Components) && maps.Equal(p.next.Disabled, s.Disabled) && reflect.DeepEqual(p.next.Details, s.Details) {
 			return nil, "无需变更", nil
 		}
 		title := requested + " · 确认文件变更"
 		if p.next.Revision > s.Revision && action != migrate {
 			title += fmt.Sprintf("（含 DFL r%d）", p.next.Revision)
 		}
-		if action == uninstall && slices.Contains(ids, coreID) {
-			title += "（含全部受管插件）"
+		if action == localImport {
+			title += "（仅安装可信来源的代码）"
 		}
 		request := &confirmation{title: title, detail: p.preview(), summary: p.summary(), danger: action == clean, accept: make(chan struct{}, 1)}
 		a.host.Post(func() { a.preview.Set(request); a.status.Set("请核对变更路径") })

@@ -26,6 +26,8 @@ type state struct {
 	Generation uint64
 	Revision   int
 	Components map[string]component
+	Disabled   map[string]bool       `json:",omitempty"`
+	Details    map[string]modDetails `json:",omitempty"`
 	Files      map[string]owned
 	Dirs       map[string]bool
 	Migrated   bool
@@ -54,6 +56,12 @@ func allowed(id, p string) bool {
 	if !safePath(p) {
 		return false
 	}
+	if id == seCore {
+		return p == seDLL || strings.HasPrefix(p, seDir+"core/") || strings.HasPrefix(p, seDir+"ui/")
+	}
+	if isSE(id) {
+		return validSEID(rawID(id)) && strings.HasPrefix(p, pluginDir(id)+"/") && !personal(p)
+	}
 	if id == coreID {
 		switch p {
 		case dll, backupDLL, marker, "dfl/core.gd", "dfl/game_version.gd", "dfl/games.json", "dfl/lobby.gd", "dfl/matching.gd", "dfl/notice.gd", "dfl/RELEASE":
@@ -64,10 +72,13 @@ func allowed(id, p string) bool {
 	return validID(id) && (strings.HasPrefix(p, "dfl/plugins/"+id+"/") || p == teamsConfig && id == "dynamic_teams" || p == report && id == "battle_reports")
 }
 func managedDir(d string) bool {
-	if d == "dfl" || d == "dfl/plugins" {
+	if d == "mods" || d == "dfl" || d == "dfl/plugins" {
 		return true
 	}
 	s := strings.Split(d, "/")
+	if len(s) >= 2 && s[0] == "mods" {
+		return safePath(d) && (s[1] == "DefiladeSE" || validSEID(s[1]))
+	}
 	return safePath(d) && len(s) >= 3 && s[0] == "dfl" && s[1] == "plugins" && validID(s[2])
 }
 func readState(root string) (state, error) {
@@ -95,13 +106,28 @@ func readStateAt(root, dir string) (state, error) {
 		}
 	}
 	for id, c := range s.Components {
-		if id != coreID && (!validID(id) || !validTag(c.Version)) {
+		if isSE(id) {
+			if id != seCore && !validSEID(rawID(id)) || !validTag(c.Version) || s.Files[seDLL].ID != seCore {
+				return state{}, errors.New("DefiladeSE 记录无效")
+			}
+		} else if id != coreID && (!validID(id) || !validTag(c.Version) || s.Revision == 0) {
 			return state{}, errors.New("组件记录无效")
 		}
 	}
 	_, hasCore := s.Components[coreID]
-	if hasCore != (s.Revision > 0) || !hasCore && (len(s.Components) != 0 || s.Files[dll].ID != "") {
+	if hasCore != (s.Revision > 0) || !hasCore && s.Files[dll].ID != "" {
 		return state{}, errors.New("加载器记录不一致")
+	}
+	if (s.Components[seCore].Version != "") != (s.Files[seDLL].ID == seCore) {
+		return state{}, errors.New("DefiladeSE 加载器记录不一致")
+	}
+	for id := range s.Disabled {
+		if !isCore(id) || s.Components[id].Version == "" {
+			return state{}, errors.New("加载器启停记录无效")
+		}
+	}
+	if e := s.dependencies(); e != nil {
+		return state{}, e
 	}
 	for d := range s.Dirs {
 		if !managedDir(d) {
@@ -117,6 +143,8 @@ func newPlan(s state) *plan {
 	n := s
 	n.Generation++
 	n.Components = maps.Clone(s.Components)
+	n.Disabled = maps.Clone(s.Disabled)
+	n.Details = maps.Clone(s.Details)
 	n.Files = maps.Clone(s.Files)
 	n.Dirs = maps.Clone(s.Dirs)
 	return &plan{old: s, next: n, changes: map[string]change{}, payload: map[string][]byte{}, originals: map[string][]byte{}}
@@ -238,11 +266,18 @@ func (p *plan) prepare() (journal, error) {
 		if a.Path == b.Path {
 			return 0
 		}
-		if a.Path == dll || b.Path == dll {
-			if (a.Path == dll) == (p.next.Revision == 0) {
+		// Restore originals before removing scripts; activate loaders last.
+		order := func(c change) int {
+			if c.Path != dll && c.Path != seDLL {
+				return 0
+			}
+			if p.next.Components[c.ID].Version == "" || p.next.Disabled[c.ID] {
 				return -1
 			}
 			return 1
+		}
+		if diff := order(a) - order(b); diff != 0 {
+			return diff
 		}
 		return strings.Compare(a.Path, b.Path)
 	})
@@ -273,11 +308,9 @@ func (p *plan) prepare() (journal, error) {
 			return j, e
 		}
 	}
-	for _, file := range p.next.Files {
-		if file.Original != "" {
-			if _, e := verified(root, file.Original); e != nil {
-				return j, e
-			}
+	for h := range originals(p.next) {
+		if _, e := verified(root, h); e != nil {
+			return j, e
 		}
 	}
 	return j, nil

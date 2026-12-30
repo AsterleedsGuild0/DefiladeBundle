@@ -54,7 +54,7 @@ func (p *plan) remove(name string, configs bool) error {
 		p.kept = append(p.kept, name)
 		return nil
 	}
-	if now != f.Hash && (now != "" || name == dll) && name != teamsConfig {
+	if now != p.old.expected(name) && (now != "" || name == dll || name == seDLL && f.Original != "") && name != teamsConfig {
 		return fmt.Errorf("文件被外部修改：%s", name)
 	}
 	if e = p.change(name, f, now, f.Original, nil); e != nil {
@@ -91,17 +91,24 @@ func (p *plan) put(id string, c component, files map[string][]byte, fix bool) er
 				continue
 			}
 		}
-		if tracked && now != "" && now != old.Hash && (!fix || name == dll || name == backupDLL) {
+		if tracked && now != "" && now != p.next.expected(name) && (!fix || name == dll || name == backupDLL || name == seDLL && now != old.Original) {
 			return fmt.Errorf("文件已更改：%s", name)
 		}
 		if !tracked {
-			if now != "" && name != dll && name != report {
+			if now != "" && name != dll && name != report && name != seDLL {
 				return fmt.Errorf("存在未接管文件：%s", name)
 			}
 			old = owned{ID: id, Original: now}
 		}
 		old.Hash = digest(data)
-		if e = p.change(name, old, now, old.Hash, data); e != nil {
+		if id == seCore || name == dll && p.next.Disabled[id] {
+			p.originals[old.Hash] = data
+		}
+		if (name == dll || name == seDLL) && p.next.Disabled[id] {
+			if now != old.Original {
+				return fmt.Errorf("已停用的加载器原件已变化：%s", name)
+			}
+		} else if e = p.change(name, old, now, old.Hash, data); e != nil {
 			return e
 		}
 		p.next.Files[name] = old
@@ -122,7 +129,7 @@ func (p *plan) loader(d loader, files map[string][]byte, fix bool) error {
 		return e
 	}
 	var original string
-	rebase := s.Revision > 0 && now != s.Files[dll].Hash
+	rebase := s.Revision > 0 && now != s.expected(dll)
 	if s.Revision == 0 || rebase {
 		if !slices.Contains(d.Originals, now) {
 			return errors.New("未知游戏 DLL，未覆盖；请验证游戏或接管旧版")
@@ -190,11 +197,16 @@ func (p *plan) drop(ids []string, configs bool) error {
 			return e
 		}
 		for id := range p.old.Components {
-			if !slices.Contains(ids, id) {
+			if !isSE(id) && !slices.Contains(ids, id) {
 				return fmt.Errorf("%s 仍依赖 DFL", id)
 			}
 		}
 		p.next.Revision = 0
+	}
+	if slices.Contains(ids, seCore) {
+		if e := checkSEPlugins(p.old); e != nil {
+			return e
+		}
 	}
 	for name, f := range p.old.Files {
 		if slices.Contains(ids, f.ID) {
@@ -205,30 +217,30 @@ func (p *plan) drop(ids []string, configs bool) error {
 	}
 	for _, id := range ids {
 		delete(p.next.Components, id)
+		delete(p.next.Disabled, id)
+		delete(p.next.Details, id)
 	}
-	return nil
+	return p.next.dependencies()
 }
 func integrity(s state) error {
 	return integrityAt(s, gameStore(s.Root))
 }
 func integrityAt(s state, dir string) error {
-	for _, f := range s.Files {
-		if f.Original != "" {
-			if _, e := verifiedAt(dir, f.Original); e != nil {
-				return e
-			}
+	for h := range originals(s) {
+		if _, e := verifiedAt(dir, h); e != nil {
+			return e
 		}
 	}
 	return integrityWithoutBackup(s)
 }
 func integrityWithoutBackup(s state) error {
 	var bad []string
-	for name, f := range s.Files {
+	for name := range s.Files {
 		h, e := current(s.Root, name)
 		if e != nil {
 			return e
 		}
-		if h != f.Hash && name != teamsConfig {
+		if h != s.expected(name) && name != teamsConfig {
 			bad = append(bad, name)
 		}
 	}
@@ -256,13 +268,17 @@ func (n *network) build(ctx context.Context, s state, action string, ids []strin
 		return n.migration(ctx, s, d)
 	}
 	if action == clean || action == uninstall {
-		if action == clean || slices.Contains(ids, coreID) {
+		if action == clean {
 			ids = slices.Collect(maps.Keys(s.Components))
-			if action == clean {
-				for _, f := range s.Files {
-					if !slices.Contains(ids, f.ID) {
-						ids = append(ids, f.ID)
-					}
+			for _, f := range s.Files {
+				if !slices.Contains(ids, f.ID) {
+					ids = append(ids, f.ID)
+				}
+			}
+		} else {
+			for id := range s.Components {
+				if slices.Contains(ids, framework(id)) && !slices.Contains(ids, id) {
+					ids = append(ids, id)
 				}
 			}
 		}
@@ -271,57 +287,83 @@ func (n *network) build(ctx context.Context, s state, action string, ids []strin
 	if !s.Migrated && hasLegacy(s.Root) {
 		return nil, errors.New("检测到旧整合包，请先接管")
 	}
+	if action == switchMode {
+		return p, p.switchLoaders(ids)
+	}
+	if action == repair && slices.Contains(ids, seCore) {
+		return p, p.repairSE()
+	}
+	var packages []bundle
+	if action == localImport {
+		for _, src := range ids {
+			group, e := readPackages(ctx, src)
+			if e != nil {
+				return nil, e
+			}
+			packages = append(packages, group...)
+		}
+		ids = nil
+		for _, b := range packages {
+			ids = append(ids, b.id)
+		}
+	}
+	if slices.ContainsFunc(ids, func(id string) bool {
+		return !isSE(id) && (action != install || s.Components[id].Source != localSource)
+	}) {
+		if e := n.ensureDFL(ctx, p, d, action, ids); e != nil {
+			return nil, e
+		}
+	}
+	if action != localImport {
+		for _, id := range ids {
+			if isCore(id) {
+				continue
+			}
+			if s.Components[id].Source == localSource {
+				continue
+			}
+			it, ok := items[id]
+			if !ok || it.Err != "" || it.Latest.URL == "" {
+				return nil, fmt.Errorf("%s 暂不可安装：%s", rawID(id), it.Err)
+			}
+			if old, installed := s.Components[id]; installed {
+				if old.Source != it.Mod.Source {
+					return nil, fmt.Errorf("%s 来源冲突，请先卸载", rawID(id))
+				}
+				if !newer(it.Latest.Version, old.Version) {
+					continue
+				}
+			}
+			file, e := n.download(ctx, it.Latest, "release")
+			if e != nil {
+				return nil, e
+			}
+			b, e := sourcePackage(ctx, file, it.Mod, it.Latest.Version)
+			if e != nil {
+				return nil, e
+			}
+			packages = append(packages, b)
+		}
+	}
+	return p, p.installPackages(packages)
+}
+
+func (n *network) ensureDFL(ctx context.Context, p *plan, d loader, action string, ids []string) error {
+	s := p.old
 	if d.API != 2 {
-		return nil, errors.New("DFL 清单不可用")
+		return errors.New("DFL 清单不可用")
 	}
 	if s.Revision == 0 || slices.Contains(ids, coreID) || action == install && d.hasUpdate(s.Revision) {
 		if s.Revision > 0 {
 			if e := checkPlugins(s); e != nil {
-				return nil, e
+				return e
 			}
 		}
 		data, e := n.core(ctx, d)
 		if e != nil {
-			return nil, e
+			return e
 		}
-		if e = p.loader(d, data, action == repair); e != nil {
-			return nil, e
-		}
-	} else {
-		for name, f := range s.Files {
-			if f.ID == coreID {
-				if h, e := current(s.Root, name); e != nil || h != f.Hash {
-					return nil, fmt.Errorf("请先检查 DFL：%s", name)
-				}
-			}
-		}
+		return p.loader(d, data, action == repair)
 	}
-	for _, id := range ids {
-		if id == coreID {
-			continue
-		}
-		it, ok := items[id]
-		if !ok || it.Err != "" || it.Latest.URL == "" {
-			return nil, fmt.Errorf("%s 暂不可安装：%s", id, it.Err)
-		}
-		old, installed := s.Components[id]
-		if installed && old.Source != it.Mod.Source {
-			return nil, fmt.Errorf("%s 来源冲突，请先卸载", id)
-		}
-		if installed && !newer(it.Latest.Version, old.Version) {
-			continue
-		}
-		file, e := n.download(ctx, it.Latest, "release")
-		if e != nil {
-			return nil, e
-		}
-		files, e := extract(file, it.Mod, it.Latest.Version)
-		if e != nil {
-			return nil, e
-		}
-		if e = p.put(id, component{it.Mod.Name, it.Mod.Source, it.Latest.Version}, files, false); e != nil {
-			return nil, e
-		}
-	}
-	return p, nil
+	return s.checkCore(coreID)
 }

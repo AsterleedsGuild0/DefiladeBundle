@@ -1,7 +1,6 @@
 package main
 
 import (
-	"archive/zip"
 	"context"
 	"crypto/sha256"
 	_ "embed"
@@ -44,6 +43,7 @@ type mod struct {
 	Size                                                    int64
 	AllowPrerelease                                         bool
 	DFLApi                                                  int
+	Framework, MinSE                                        string
 	Source                                                  string `json:"-"`
 }
 type source struct {
@@ -150,7 +150,20 @@ func (n *network) source(ctx context.Context, addr string) (source, error) {
 	for i := range s.Mods {
 		m := &s.Mods[i]
 		m.Source = digest([]byte(addr))
-		if !validID(m.ID) || ids[m.ID] || m.Name == "" || m.DFLApi != 2 {
+		switch strings.ToLower(m.Framework) {
+		case "defiladese", "se":
+			if !validSEID(m.ID) || m.DFLApi != 0 || m.MinSE != "" && !validTag(m.MinSE) {
+				return s, fmt.Errorf("DefiladeSE 插件声明无效：%s", m.ID)
+			}
+			m.ID = seCore + m.ID
+		case "", "dfl":
+			if !validID(m.ID) || m.DFLApi != 2 || m.MinSE != "" {
+				return s, fmt.Errorf("DFL 插件声明无效：%s", m.ID)
+			}
+		default:
+			return s, fmt.Errorf("未知加载器：%s", m.Framework)
+		}
+		if ids[m.ID] || m.Name == "" {
 			return s, fmt.Errorf("插件 ID 冲突或不兼容：%s", m.ID)
 		}
 		ids[m.ID] = true
@@ -199,7 +212,7 @@ func choose(m mod, list []release) candidate {
 }
 func (n *network) latest(ctx context.Context, m mod) (candidate, error) {
 	if m.Provider == "https" {
-		return candidate{Version: m.Version, Name: m.ID + ".zip", URL: m.URL, Hash: m.SHA256, Size: m.Size}, nil
+		return candidate{Version: m.Version, Name: rawID(m.ID) + ".zip", URL: m.URL, Hash: m.SHA256, Size: m.Size}, nil
 	}
 	var best candidate
 	for page := 1; ; page++ {
@@ -273,51 +286,8 @@ func safePath(p string) bool {
 	return true
 }
 func extract(file string, m mod, tag string) (map[string][]byte, error) {
-	z, e := zip.OpenReader(file)
-	if e != nil {
-		return nil, e
-	}
-	defer z.Close()
-	if len(z.File) > 4096 {
-		return nil, errors.New("ZIP 项数过多")
-	}
-	files := map[string][]byte{}
-	seen := map[string]bool{}
-	prefix := "dfl/plugins/" + m.ID + "/"
-	left := int64(256 << 20)
-	for _, f := range z.File {
-		p := strings.TrimSuffix(f.Name, "/")
-		key := strings.ToLower(p)
-		if !safePath(p) || seen[key] || (!f.Mode().IsRegular() && !f.Mode().IsDir()) {
-			return nil, fmt.Errorf("不安全的 ZIP 路径：%q", p)
-		}
-		seen[key] = true
-		if f.Mode().IsDir() || !(strings.HasPrefix(p, prefix) || (p == teamsConfig && m.ID == "dynamic_teams") || (p == report && m.ID == "battle_reports")) {
-			continue
-		}
-		r, e := f.Open()
-		if e != nil {
-			return nil, e
-		}
-		b, e := readLimit(r, min(left, limit))
-		r.Close()
-		if e != nil {
-			return nil, e
-		}
-		left -= int64(len(b))
-		files[p] = b
-	}
-	var meta struct {
-		ID, Version string
-		API         int
-	}
-	if json.Unmarshal(files[prefix+"plugin.json"], &meta) != nil || meta.ID != m.ID || "v"+meta.Version != tag || meta.API != 2 || len(files[prefix+"main.gd"]) == 0 {
-		return nil, fmt.Errorf("%s 插件元数据或入口无效", m.ID)
-	}
-	if m.ID == "battle_reports" && len(files[report]) == 0 || m.ID == "dynamic_teams" && len(files[teamsConfig]) == 0 {
-		return nil, errors.New("缺少插件附带文件")
-	}
-	return files, nil
+	b, e := sourcePackage(context.Background(), file, m, tag)
+	return b.files, e
 }
 func (n *network) core(ctx context.Context, d loader) (map[string][]byte, error) {
 	files := map[string][]byte{marker: {}}

@@ -15,7 +15,10 @@ func gameStore(root string) string { return filepath.Join(dataDir, "games", game
 
 func originals(s state) map[string]bool {
 	hashes := map[string]bool{}
-	for _, f := range s.Files {
+	for name, f := range s.Files {
+		if f.ID == seCore || name == dll && s.Disabled[coreID] {
+			hashes[f.Hash] = true
+		}
 		if f.Original != "" {
 			hashes[f.Original] = true
 		}

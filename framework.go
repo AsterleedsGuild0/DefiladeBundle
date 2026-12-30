@@ -1,0 +1,266 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"golang.org/x/mod/semver"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+const (
+	seCore      = "se:"
+	seDLL       = "libsentry.windows.release.x86_64.dll"
+	seDir       = "mods/DefiladeSE/"
+	localImport = "导入本地 MOD"
+	switchMode  = "切换加载器"
+	localSource = "本地导入"
+)
+
+// Namespace SE identifiers so existing DFL records and source IDs remain unchanged.
+func isSE(id string) bool    { return strings.HasPrefix(id, seCore) }
+func rawID(id string) string { return strings.TrimPrefix(id, seCore) }
+func isCore(id string) bool  { return id == coreID || id == seCore }
+func framework(id string) string {
+	if isSE(id) {
+		return seCore
+	}
+	return coreID
+}
+func frameworkName(id string) string {
+	if isSE(id) {
+		return "DefiladeSE"
+	}
+	return "DFL"
+}
+func pluginDir(id string) string {
+	if isSE(id) {
+		return "mods/" + rawID(id)
+	}
+	return "dfl/plugins/" + id
+}
+
+var seIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,79}$`)
+
+func validSEID(id string) bool {
+	return seIDPattern.MatchString(id) && safePath(id) && !strings.EqualFold(id, "DefiladeSE") && !strings.EqualFold(id, "dumps")
+}
+func personal(p string) bool {
+	parts := strings.Split(strings.ToLower(p), "/")
+	if len(parts) < 3 {
+		return false
+	}
+	switch parts[2] {
+	case "saves", "resume.json", "settings.json", "config.json", "user_config.json":
+		return true
+	}
+	return false
+}
+
+type modDetails struct {
+	Author, Description, MinSE string
+	Depends                    []string
+}
+
+type bundle struct {
+	id string
+	component
+	details   modDetails
+	canonical bool
+	files     map[string][]byte
+}
+
+func (s state) expected(name string) string {
+	f := s.Files[name]
+	if (name == dll || name == seDLL) && s.Disabled[f.ID] {
+		return f.Original
+	}
+	return f.Hash
+}
+func (s state) checkCore(id string) error {
+	if s.Components[id].Version == "" {
+		return fmt.Errorf("请先安装 %s", frameworkName(id))
+	}
+	for name, f := range s.Files {
+		if f.ID != id {
+			continue
+		}
+		if h, e := current(s.Root, name); e != nil || h != s.expected(name) {
+			return fmt.Errorf("请先修复 %s：%s", frameworkName(id), name)
+		}
+	}
+	return nil
+}
+func (p *plan) switchLoaders(active []string) error {
+	for _, id := range active {
+		if !isCore(id) || p.old.Components[id].Version == "" {
+			return fmt.Errorf("请先安装 %s", frameworkName(id))
+		}
+	}
+	for id, name := range map[string]string{coreID: dll, seCore: seDLL} {
+		enable := slices.Contains(active, id)
+		if p.old.Components[id].Version == "" || enable != p.old.Disabled[id] {
+			continue
+		}
+		if e := p.old.checkCore(id); e != nil {
+			return e
+		}
+		if enable {
+			delete(p.next.Disabled, id)
+		} else {
+			if p.next.Disabled == nil {
+				p.next.Disabled = map[string]bool{}
+			}
+			p.next.Disabled[id] = true
+		}
+		if e := p.change(name, p.old.Files[name], p.old.expected(name), p.next.expected(name), nil); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+func (p *plan) repairSE() error {
+	if p.old.Components[seCore].Version == "" {
+		return errors.New("请先导入 DefiladeSE 安装包")
+	}
+	for name, f := range p.old.Files {
+		if f.ID != seCore {
+			continue
+		}
+		h, e := current(p.old.Root, name)
+		if e != nil {
+			return e
+		}
+		if name == seDLL && h != "" && h != f.Hash && h != f.Original {
+			return errors.New("未知 Sentry DLL，未覆盖；请核对 Steam 游戏文件")
+		}
+		if e = p.change(name, f, h, p.old.expected(name), nil); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+func checkSEPlugins(s state) error {
+	if s.Components[seCore].Version == "" {
+		return nil
+	}
+	root, e := checked(s.Root, "mods")
+	if e != nil {
+		return e
+	}
+	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if os.IsNotExist(err) && path == root {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(s.Root, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if _, err := checked(s.Root, rel); err != nil {
+				return err
+			}
+			if rel == strings.TrimSuffix(seDir, "/") || strings.Count(rel, "/") > 3 || s.Files[rel+"/mod.json"].ID != "" {
+				return filepath.SkipDir
+			}
+		} else if strings.EqualFold(d.Name(), "mod.json") || d.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("存在未受管的 DefiladeSE 插件：%s，请先移走", rel)
+		}
+		return nil
+	})
+}
+func (s state) dependencies() error {
+	seen := map[string]bool{}
+	var visit func(string) error
+	visit = func(id string) error {
+		if done, ok := seen[id]; ok {
+			if !done {
+				return fmt.Errorf("循环依赖：%s", rawID(id))
+			}
+			return nil
+		}
+		seen[id] = false
+		m := s.Details[id]
+		if s.Components[seCore].Version == "" || semver.Compare(s.Components[seCore].Version, m.MinSE) < 0 {
+			return fmt.Errorf("%s 需要 DefiladeSE %s，请先导入加载器", rawID(id), m.MinSE)
+		}
+		for _, dep := range m.Depends {
+			key := seCore + dep
+			if !validSEID(dep) || s.Components[key].Version == "" {
+				return fmt.Errorf("%s 依赖 %s，请一并安装或先卸载依赖方", rawID(id), dep)
+			}
+			if e := visit(key); e != nil {
+				return e
+			}
+		}
+		seen[id] = true
+		return nil
+	}
+	names := map[string]bool{}
+	for id := range s.Components {
+		if !isSE(id) || id == seCore {
+			continue
+		}
+		lower := strings.ToLower(id)
+		if names[lower] {
+			return fmt.Errorf("目录大小写冲突：%s", rawID(id))
+		}
+		names[lower] = true
+		if e := visit(id); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+func (p *plan) installPackages(bs []bundle) error {
+	seen := map[string]bool{}
+	for _, b := range bs {
+		if seen[b.id] {
+			return fmt.Errorf("重复组件：%s", rawID(b.id))
+		}
+		seen[b.id] = true
+		old, installed := p.old.Components[b.id]
+		if installed && old.Source != b.Source {
+			return fmt.Errorf("%s 来源冲突，请先卸载", b.Name)
+		}
+		if installed && newer(old.Version, b.Version) {
+			return fmt.Errorf("不能降级 %s", b.Name)
+		}
+		if b.id == seCore && installed && p.old.Files[seDLL].Original == digest(b.files[seDLL]) {
+			return errors.New("加载器与原件相同，请先检查 Sentry 备份")
+		}
+		if b.id == seCore && !installed {
+			h, e := current(p.old.Root, seDLL)
+			if e != nil {
+				return e
+			}
+			if h == digest(b.files[seDLL]) {
+				return errors.New("检测到手动安装的 DefiladeSE，请先还原原版 Sentry DLL 并移走手动安装的框架")
+			}
+		}
+		if e := p.put(b.id, b.component, b.files, false); e != nil {
+			return e
+		}
+		if !isCore(b.id) {
+			if p.next.Details == nil {
+				p.next.Details = map[string]modDetails{}
+			}
+			p.next.Details[b.id] = b.details
+		}
+	}
+	if e := p.next.dependencies(); e != nil {
+		return e
+	}
+	if !seen[seCore] && slices.ContainsFunc(bs, func(b bundle) bool { return isSE(b.id) }) {
+		return p.old.checkCore(seCore)
+	}
+	return nil
+}
