@@ -42,7 +42,7 @@ func TestPortableData(t *testing.T) {
 	}
 	cfg := defaultSettings()
 	cfg.Game = root
-	cfg.Password = "not-exported"
+	cfg.Password, cfg.Token = "not-exported", "not-exported"
 	cfg.Theme = "深色"
 	archive := filepath.Join(t.TempDir(), "data.zip")
 	writeFile(t, gameStore(root), journalFile, "pending")
@@ -83,9 +83,11 @@ func TestPortableData(t *testing.T) {
 		}
 	}
 	writeFile(t, other, "dfl/core.gd", "core")
-	got, e := importData(t.Context(), archive, defaultSettings(), locate)
+	existing := defaultSettings()
+	existing.Token = "local"
+	got, e := importData(t.Context(), archive, existing, locate)
 	must(t, e)
-	if got.Game != moved || got.Theme != cfg.Theme || got.Password != "" {
+	if got.Game != moved || got.Theme != cfg.Theme || got.Password != "" || got.Token != existing.Token {
 		t.Fatal("incorrect preferences")
 	}
 	for _, path := range []string{moved, other} {
