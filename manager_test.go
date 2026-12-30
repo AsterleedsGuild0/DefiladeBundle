@@ -235,6 +235,24 @@ func TestDefaultRoutes(t *testing.T) {
 		t.Fatal("sensitive URL routed to mirror")
 	}
 }
+func TestLoaderUpdateNotice(t *testing.T) {
+	a := newDesktop(defaultSettings())
+	a.local = empty(t.TempDir())
+	a.dfl.Revision = 2
+	tt := ui.NewTester(a.view, 1060, 720)
+	for _, installed := range []int{0, 2, 3, 1} {
+		a.local.Revision = installed
+		a.invalidate()
+		if tt.HasText("DFL 可更新至 r2") != (installed == 1) {
+			t.Fatalf("wrong update notice for r%d", installed)
+		}
+	}
+	must(t, tt.Click("DFL 可更新至 r2"))
+	if !tt.HasText("可更新  r1 → r2") {
+		t.Fatal("loader page missing upgrade details")
+	}
+}
+
 func TestNativeSelection(t *testing.T) {
 	a := newDesktop(defaultSettings())
 	tt := ui.NewTester(a.view, 1060, 720)

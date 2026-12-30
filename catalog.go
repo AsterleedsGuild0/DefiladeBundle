@@ -112,6 +112,9 @@ func parseLoader(b []byte) (loader, error) {
 	}
 	return d, nil
 }
+func (d loader) hasUpdate(installed int) bool {
+	return installed > 0 && d.Revision > installed
+}
 func (n *network) loader(ctx context.Context) (loader, error) {
 	b, e := n.metadata(ctx, "https://raw.githubusercontent.com/"+project+"/main/dfl.json")
 	if e != nil {

@@ -201,6 +201,7 @@ func (a *desktop) scan(start bool) {
 	})
 }
 func (a *desktop) refresh() {
+	installedDFL := a.local.Revision
 	a.run("正在检查更新", func(ctx context.Context, n *network) (func(), string, error) {
 		rows := map[string]item{}
 		info := map[string]string{}
@@ -260,6 +261,9 @@ func (a *desktop) refresh() {
 		msg := "检查完成 · " + time.Now().Format("15:04")
 		if len(issues) > 0 {
 			msg += " · " + strings.Join(issues, "；")
+		}
+		if d.hasUpdate(installedDFL) {
+			msg = fmt.Sprintf("DFL 可更新至 r%d · %s", d.Revision, msg)
 		}
 		if newer(update.Version, version) {
 			msg = "管理器可更新至 " + update.Version + " · " + msg

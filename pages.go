@@ -30,7 +30,9 @@ func (a *desktop) loaderPage() {
 			tile(pages[1], blue, blueTint)
 			ui.Text("Defilade Framework Loader").Style(strong)
 			ui.Spacer()
-			if a.local.Revision > 0 {
+			if a.dfl.hasUpdate(a.local.Revision) {
+				badge(fmt.Sprintf("可更新  r%d → r%d", a.local.Revision, a.dfl.Revision), amber, amberTint)
+			} else if a.local.Revision > 0 {
 				badge(fmt.Sprintf("已安装 r%d", a.local.Revision), green, greenTint)
 			}
 		})
@@ -379,7 +381,7 @@ func (a *desktop) logs() {
 	row(func() {
 		ui.Select(filter, []string{"全部", "成功", "提示", "失败"})
 		ui.Spacer()
-		a.button("打开日志目录", func() { mygo.Shell.OpenPath(dataDir) })
+		a.button("打开日志目录", a.openDataDir)
 	})
 	ui.Dynamic(func() {
 		events := a.activity.Get()
@@ -426,6 +428,16 @@ func (a *desktop) measureCache() {
 		a.host.Post(func() { a.cacheSize.Set(byteSize(total)) })
 	}()
 }
+func (a *desktop) openDataDir() {
+	if err := os.MkdirAll(dataDir, 0700); err != nil {
+		a.notify(err.Error())
+		return
+	}
+	if err := mygo.Shell.OpenPath(dataDir); err != nil {
+		a.notify("无法打开数据目录：" + err.Error())
+	}
+}
+
 func (a *desktop) settingsPage() {
 	theme := ui.NewSignal(a.cfg.Theme)
 	check := ui.NewSignal(a.cfg.CheckUpdates)
@@ -448,6 +460,13 @@ func (a *desktop) settingsPage() {
 				}
 			})
 		})
+	})
+	ui.Row().Style(card).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+			ui.Text("管理器数据").Style(strong)
+			ui.Text(dataDir).Style(muted, s.SingleLine(true)).Tooltip(dataDir)
+		})
+		a.button("打开数据目录", a.openDataDir)
 	})
 	ui.Row().Style(card).Children(func() {
 		ui.Text("下载缓存").Style(strong)

@@ -134,7 +134,9 @@ func (a *desktop) directory() {
 				ui.Text(path).Style(muted, s.SingleLine(true)).Tooltip(path)
 			})
 			if a.local.Root != "" {
-				if a.local.Revision > 0 {
+				if a.dfl.hasUpdate(a.local.Revision) {
+					ui.Button(fmt.Sprintf("DFL 可更新至 r%d", a.dfl.Revision)).Style(flat, s.TextColor(amber), s.Background(amberTint)).OnClick(func() { a.page.Set(pages[1]) })
+				} else if a.local.Revision > 0 {
 					badge("DFL 已安装", green, greenTint)
 				} else if hasLegacy(a.local.Root) {
 					badge("旧整合包", amber, amberTint)
