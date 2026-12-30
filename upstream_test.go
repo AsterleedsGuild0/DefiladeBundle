@@ -153,9 +153,40 @@ func TestGitHubPackages(t *testing.T) {
 		writeFile(t, root, dir+"added.txt", strings.Join(added, "\n"))
 		writeFile(t, root, dir+"report.txt", "-")
 		writeFile(t, root, legacy+"/report-installed.txt", digest(files[report]))
-		p, e := n.migration(ctx, empty(root), d)
+		for i, v := range []string{"v1.3.0", "v0.4.0"} {
+			m := official[i]
+			f, e := n.exactRelease(ctx, m, v)
+			must(t, e)
+			payload, e := extract(f, m, v)
+			must(t, e)
+			must(t, os.RemoveAll(filepath.Join(root, "dfl/plugins", m.ID)))
+			for name, b := range payload {
+				if name != teamsConfig {
+					writeFile(t, root, name, string(b))
+				}
+			}
+		}
+		writeFile(t, root, teamsConfig, "custom")
+		writeFile(t, root, legacy+"/notes.txt", "mine")
+		writeFile(t, root, "mods/zombie_mode/plugin.json", "foreign")
+		writeFile(t, root, "libsentry_orig.dll", "foreign")
+		writeFile(t, root, dir+dll, "bad")
+		if _, e = n.migration(ctx, empty(root), d); e == nil {
+			t.Fatal("accepted corrupt original")
+		}
+		expect(t, root, legacy+"/versions.txt", tag+"\n")
+		writeFile(t, root, dir+dll, "stock")
+		p, e := n.build(ctx, empty(root), migrate, nil, nil, d, false)
 		must(t, e)
 		s := applyPlan(t, p)
+		if hasLegacy(root) || s.Components["dynamic_teams"].Version != "v1.3.0" || s.Components["defilade_optimizer"].Version != "v0.4.0" || !inspectBackup(s, d).Ready {
+			t.Fatal("incomplete takeover", inspectBackup(s, d))
+		}
+		if _, err := os.Stat(filepath.Join(root, dir)); !os.IsNotExist(err) {
+			t.Fatal("obsolete backup retained")
+		}
+		expect(t, root, legacy+"/notes.txt", "mine")
+		expect(t, root, teamsConfig, "custom")
 		must(t, integrity(s))
 		p, e = n.build(ctx, s, install, ids, items, d, false)
 		must(t, e)
@@ -170,6 +201,8 @@ func TestGitHubPackages(t *testing.T) {
 		applyPlan(t, p)
 		expect(t, root, dll, "stock")
 		expect(t, root, "other.dll", "external")
+		expect(t, root, "mods/zombie_mode/plugin.json", "foreign")
+		expect(t, root, "libsentry_orig.dll", "foreign")
 		if _, e = os.Stat(filepath.Join(root, "dfl")); !os.IsNotExist(e) {
 			t.Fatal("DFL directory not cleaned")
 		}

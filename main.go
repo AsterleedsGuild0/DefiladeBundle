@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"github.com/egoist/mygo"
@@ -10,119 +9,157 @@ import (
 	"log"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 )
 
-var pages = []string{"MOD 管理", "加载器与依赖", "数据源", "网络设置", "备份与清理", "设置与日志"}
-var card = s.Of(s.Background(s.Palette.Surface), s.Padding(14), s.Gap(10), s.Radius(10), s.BorderColor(s.Palette.Border), s.BorderWidth(1))
-var muted = s.Of(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
-var strong = s.Of(s.FontWeight(s.Semibold), s.FontSize(16))
-
-func row(view func())                             { ui.Row().Style(s.Gap(10)).Children(view) }
-func (a *desktop) button(label string, fn func()) { ui.Button(label).Disabled(a.busy).OnClick(fn) }
 func (a *desktop) view() {
 	a.host = ui.Current()
-	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Font("Microsoft YaHei UI, Segoe UI"), s.FontSize(14)).Children(func() {
-		ui.Column().Style(s.Width(180), s.Height(s.Fill), s.Padding(16), s.Gap(10), s.Background(s.Palette.Surface)).Children(func() {
-			ui.Text("Defilade").Style(s.FontSize(23), s.FontWeight(s.Bold))
-			ui.Text("MOD Manager").Style(muted)
-			ui.Divider()
-			for _, page := range pages {
-				ui.Dynamic(func() {
-					if a.page.Get() == page {
-						ui.PrimaryButton(page).Disabled(true)
-					} else {
-						ui.Button(page).OnClick(func() { a.page.Set(page) })
-					}
-				})
-			}
-			ui.Spacer()
-			ui.Dynamic(func() {
-				a.revision.Get()
-				if newer(a.update.Version, version) {
-					ui.PrimaryButton("更新至 " + a.update.Version).Disabled(a.busy).OnClick(a.downloadUpdate)
-				}
-			})
-			ui.Text(version).Style(muted)
-		})
-		ui.Column().Style(s.Grow(1), s.Height(s.Fill), s.MinWidth(0), s.Padding(22), s.Gap(14)).Children(func() {
+	a.theme(a.cfg.Theme)
+	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(canvas), s.Font("Microsoft YaHei UI, Segoe UI"), s.FontSize(14)).Children(func() {
+		a.sidebar()
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill), s.Padding(22, 26), s.Gap(15)).Children(func() {
 			row(func() {
-				ui.Text(a.page).Style(s.FontSize(23), s.FontWeight(s.Bold))
+				ui.Text(func() string {
+					if a.preview.Get() != nil {
+						return "确认变更"
+					}
+					return a.page.Get()
+				}).Style(s.FontSize(24), s.FontWeight(s.Bold))
 				ui.Spacer()
-				a.button("检查更新", a.refresh)
+				ui.Button("").Label("检查更新").Disabled(a.busy).Style(flat).OnClick(a.refresh).Children(func() { icon("refresh"); ui.Text("检查更新") })
 			})
 			ui.Dynamic(func() {
-				page := a.page.Get()
-				if preview := a.preview.Get(); preview != nil {
-					ui.Text(preview.title).Style(strong)
-					ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.Padding(12)).Children(func() { ui.Text(preview.detail) })
-					ui.PrimaryButton("确认执行").OnClick(func() {
-						select {
-						case preview.accept <- struct{}{}:
-						default:
-						}
-					})
+				if request := a.preview.Get(); request != nil {
+					a.review(request)
 					return
 				}
 				a.revision.Get()
-				ui.ScrollView().Style(s.Grow(1), s.Gap(14), s.Width(s.Fill)).Children(func() {
+				page := a.page.Get()
+				if page == pages[0] {
+					a.directory()
+					a.mods()
+					return
+				}
+				ui.ScrollView().Style(s.Grow(1), s.Gap(16), s.Width(s.Fill)).Children(func() {
 					switch page {
-					case pages[0]:
-						a.directory()
-						a.mods()
 					case pages[1]:
 						a.loaderPage()
 					case pages[2]:
-						a.endpoints(false)
-					case pages[3]:
-						a.networkPage()
-					case pages[4]:
 						a.cleanup()
+					case pages[3]:
+						a.sources()
+					case pages[4]:
+						a.networkPage()
 					case pages[5]:
+						a.logs()
+					case pages[6]:
 						a.settingsPage()
 					}
 				})
 			})
-			ui.Divider()
-			ui.Show(func() bool { return a.busy.Get() && a.preview.Get() == nil }, func() { ui.ProgressBar(a.progress) })
+			ui.Show(func() bool { return a.busy.Get() && a.preview.Get() == nil }, func() { ui.ProgressBar(a.progress).Style(s.Height(5), s.Radius(3)) })
 			row(func() {
-				ui.Text(a.status).Style(muted, s.Grow(1), s.MaxLines(2))
-				ui.Show(a.busy, func() { ui.Button("取消").OnClick(func() { a.cancel() }) })
+				ui.Text(a.status).Style(muted, s.SingleLine(true), s.Grow(1)).Tooltip(func() string { return a.status.Get() })
+				ui.Dynamic(func() {
+					a.revision.Get()
+					if a.busy.Get() {
+						if a.preview.Get() == nil {
+							ui.Button("取消").OnClick(func() { a.cancel() })
+						}
+						return
+					}
+					ui.Text(a.cfg.Mode + "   ·   " + routeName(a.cfg.Strategy)).Style(muted)
+				})
 			})
 		})
+	})
+}
+func (a *desktop) sidebar() {
+	ui.Column().Style(s.Width(190), s.Height(s.Fill), s.Background(rail), s.Padding(24, 14), s.Gap(7)).Children(func() {
+		ui.Row().Style(s.Gap(10), s.Padding(0, 6)).Children(func() {
+			ui.Image(logo).Style(s.Width(44), s.Height(44))
+			ui.Column().Style(s.Gap(2)).Children(func() {
+				ui.Text("Defilade").Style(s.FontSize(19), s.FontWeight(s.Bold))
+				ui.Text("MOD Manager").Style(muted)
+			})
+		})
+		for i, page := range pages {
+			if i == 0 || i == 3 {
+				section := "游戏管理"
+				if i == 3 {
+					section = "管理器"
+				}
+				ui.Text(section).Style(muted, s.Padding(16, 11, 4, 11), s.FontSize(12))
+			}
+			if i == 6 {
+				ui.Spacer()
+				ui.Divider()
+			}
+			ui.Button("").Label(page).Style(flat, s.Gap(12), s.Height(41), s.Justify(s.Start), s.TextColor(s.Palette.Text), s.Dynamic(func() s.Attr {
+				if a.page.Get() == page {
+					return s.Of(s.Background(blueTint), s.TextColor(blue), s.FontWeight(s.Semibold))
+				}
+				return s.Attr{}
+			})).OnClick(func() {
+				a.page.Set(page)
+				if i == 2 {
+					a.inspect()
+				}
+				if i == 6 {
+					a.measureCache()
+				}
+			}).Children(func() { icon(page); ui.Text(page) })
+		}
+		ui.Dynamic(func() {
+			a.revision.Get()
+			if newer(a.update.Version, version) {
+				ui.PrimaryButton("更新至 " + a.update.Version).Disabled(a.busy).OnClick(a.downloadUpdate)
+			}
+		})
+		ui.Text(version).Style(muted, s.FontSize(11), s.Padding(0, 11))
 	})
 }
 func (a *desktop) directory() {
 	ui.Column().Style(card).Children(func() {
 		row(func() {
-			ui.Text("游戏目录").Style(strong)
-			ui.Spacer()
-			ui.Text(a.loaderStatus()).Style(muted)
-			a.button("自动检测", func() { a.scan(false) })
-		})
-		row(func() {
-			ui.TextInput(a.game).ReadOnly(a.busy).Placeholder("Defilade.exe 所在文件夹").Style(s.Grow(1))
-			a.button("浏览", a.pickDir)
-			a.button("应用", func() { a.selectGame(a.game.Peek()) })
-		})
-		if len(a.games) > 1 {
-			for _, p := range a.games {
-				a.button(p, func() { a.selectGame(p) })
+			tile("folder", blue, blueTint)
+			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+				title, path := "选择游戏目录", "请选择 Defilade.exe 所在文件夹"
+				if a.local.Root != "" {
+					title, path = "Defilade", a.local.Root
+				}
+				ui.Text(title).Style(strong)
+				ui.Text(path).Style(muted, s.SingleLine(true)).Tooltip(path)
+			})
+			if a.local.Root != "" {
+				if a.local.Revision > 0 {
+					badge("DFL 已安装", green, greenTint)
+				} else if hasLegacy(a.local.Root) {
+					badge("旧整合包", amber, amberTint)
+				} else {
+					badge("DFL 未安装", s.Palette.TextMuted, rail)
+				}
 			}
-		}
+			if a.local.Root != "" {
+				ui.Button("更改目录").Style(flat).Disabled(a.busy).OnClick(func() { a.editing.Set(!a.editing.Peek()); a.game.Set(a.local.Root) })
+			}
+		})
+		ui.Show(func() bool { return a.local.Root == "" || a.editing.Get() }, func() {
+			row(func() {
+				ui.TextInput(a.game).ReadOnly(a.busy).Placeholder("输入或粘贴路径").Style(s.Grow(1))
+				a.button("浏览", a.pickDir)
+				a.button("自动检测", func() { a.scan(false) })
+				ui.PrimaryButton("应用").Disabled(a.busy).OnClick(func() { a.selectGame(a.game.Peek()) })
+			})
+			if len(a.games) > 1 {
+				for _, p := range a.games {
+					a.button(p, func() { a.selectGame(p) })
+				}
+			}
+		})
 	})
-}
-func (a *desktop) loaderStatus() string {
-	if a.local.Root == "" {
-		return "尚未选择游戏"
-	}
-	if a.local.Revision == 0 {
-		return "DFL 未接管或未安装"
-	}
-	return fmt.Sprintf("DFL  r%d  ·  API 2", a.local.Revision)
 }
 func (a *desktop) mods() {
 	rows := maps.Clone(a.items)
@@ -131,323 +168,176 @@ func (a *desktop) mods() {
 			rows[id] = item{Mod: mod{ID: id, Name: c.Name}, Origin: "源不可用", Err: "仅可卸载"}
 		}
 	}
-	ids := slices.Sorted(maps.Keys(rows))
+	var ids []string
+	for _, m := range official {
+		ids = append(ids, m.ID)
+	}
+	for _, id := range slices.Sorted(maps.Keys(rows)) {
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	counts := map[string]int{"全部": len(ids)}
+	status := map[string]string{}
 	for _, id := range ids {
 		if a.picks[id] == nil {
 			a.picks[id] = ui.NewSignal(false)
 		}
+		if c, ok := a.local.Components[id]; ok {
+			status[id] = "已安装"
+			counts["已安装"]++
+			if newer(rows[id].Latest.Version, c.Version) {
+				status[id] = "可更新"
+				counts["可更新"]++
+			}
+		} else {
+			status[id] = "未安装"
+		}
 	}
 	row(func() {
-		ui.TextInput(a.query).Placeholder("搜索名称或 ID").Style(s.Grow(1))
-		ui.Select(a.filter, []string{"全部", "已安装", "未安装", "可更新"}).Label("筛选")
-		a.button("打开战报", func() {
-			p, e := checked(a.local.Root, report)
-			if e == nil {
-				e = mygo.Shell.OpenPath(p)
-			}
-			if e != nil {
-				a.notify("无法打开战报，请先安装战报插件")
-			}
-		})
+		for _, tab := range []string{"全部", "已安装", "可更新"} {
+			ui.Button(fmt.Sprintf("%s  %d", tab, counts[tab])).Style(flat, s.TextColor(s.Palette.TextMuted), s.Dynamic(func() s.Attr {
+				if a.filter.Get() == tab {
+					return s.Of(s.TextColor(blue), s.Background(blueTint), s.FontWeight(s.Semibold))
+				}
+				return s.Attr{}
+			})).OnClick(func() { a.filter.Set(tab) })
+		}
+		ui.Spacer()
+		ui.TextInput(a.query).Placeholder("搜索 MOD").Style(s.Width(212))
 	})
 	ui.Dynamic(func() {
 		q, filter := strings.ToLower(a.query.Get()), a.filter.Get()
 		var visible []string
 		for _, id := range ids {
 			it := rows[id]
-			old, ok := a.local.Components[id]
-			if !strings.Contains(strings.ToLower(it.Mod.Name+id), q) || filter == "已安装" && !ok || filter == "未安装" && ok || filter == "可更新" && (!ok || !newer(it.Latest.Version, old.Version)) {
+			if !strings.Contains(strings.ToLower(it.Mod.Name+id), q) || filter == "已安装" && status[id] == "未安装" || filter == "可更新" && status[id] != "可更新" {
 				a.picks[id].Set(false)
 				continue
 			}
 			visible = append(visible, id)
 		}
-		chosen := func() []string {
-			var result []string
+		selected := func() []string {
+			var chosen []string
 			for _, id := range visible {
 				if a.picks[id].Get() {
-					result = append(result, id)
+					chosen = append(chosen, id)
 				}
 			}
-			return result
+			return chosen
 		}
-		disabled := func() bool { return a.busy.Get() || len(chosen()) == 0 }
+		ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.Gap(10)).Children(func() {
+			for _, id := range visible {
+				a.modCard(rows[id], status[id])
+			}
+			if len(visible) == 0 {
+				ui.Text("没有匹配的 MOD").Style(muted)
+			}
+		})
+		ui.Divider()
 		row(func() {
-			ui.Button("全选可见项").OnClick(func() {
-				selectAll := len(chosen()) != len(visible)
+			ui.Button("全选可见项").Style(flat).OnClick(func() {
+				all := len(selected()) != len(visible)
 				for _, id := range visible {
-					a.picks[id].Set(selectAll)
+					a.picks[id].Set(all)
 				}
 			})
-			ui.Text(func() string { return fmt.Sprintf("已选 %d / %d", len(chosen()), len(visible)) }).Style(muted)
+			ui.Text(func() string { return fmt.Sprintf("已选 %d / %d", len(selected()), len(visible)) }).Style(muted)
 			ui.Spacer()
-			ui.Button("卸载所选").Disabled(disabled).OnClick(func() { a.action(uninstall, chosen()...) })
-			ui.PrimaryButton("安装 / 更新所选").Disabled(disabled).OnClick(func() { a.action(install, chosen()...) })
+			disabled := func() bool { return a.busy.Get() || len(selected()) == 0 || a.local.Root == "" }
+			ui.Button("卸载所选").Style(s.TextColor(red)).Disabled(disabled).OnClick(func() { a.action(uninstall, selected()...) })
+			ui.PrimaryButton("安装 / 更新所选").Disabled(disabled).OnClick(func() { a.action(install, selected()...) })
 		})
-		for _, id := range visible {
-			it := rows[id]
-			c, installed := a.local.Components[id]
-			v := it.Latest.Version
-			status := "未安装"
+	})
+}
+func (a *desktop) modCard(it item, status string) {
+	id := it.Mod.ID
+	c, installed := a.local.Components[id]
+	desc := it.Origin
+	fg, bg := blue, blueTint
+	switch id {
+	case "dynamic_teams":
+		desc = "调整私人房间的队伍人数上限"
+	case "defilade_optimizer":
+		desc = "调整画质与运行性能"
+		fg, bg = violet, purpleTint
+	case "battle_reports":
+		desc = "记录战斗数据，查看战报"
+		fg, bg = green, greenTint
+	}
+	v := it.Latest.Version
+	if installed {
+		v = c.Version
+		if status == "可更新" {
+			v += " → " + it.Latest.Version
+		}
+	}
+	if it.Err != "" {
+		desc = it.Err
+	}
+	if strings.Contains(it.Latest.Version, "-") {
+		desc += " · 预发布"
+	}
+	pick := a.picks[id]
+	ui.Row().Style(card, s.Padding(15, 14), s.Gap(12), s.Dynamic(func() s.Attr {
+		if pick.Get() {
+			return s.Of(s.Background(blueTint), s.BorderColor(blue))
+		}
+		return s.Attr{}
+	})).Children(func() {
+		ui.Checkbox(pick, "").Label(it.Mod.Name)
+		tile(id, fg, bg)
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).OnClick(func() { pick.Set(!pick.Peek()) }).Children(func() {
+			ui.Text(it.Mod.Name).Style(strong, s.SingleLine(true))
+			ui.Text(desc).Style(muted, s.SingleLine(true)).Tooltip(desc)
+		})
+		ui.Text(v).Style(muted, s.MaxLines(2), s.MaxWidth(140))
+		switch status {
+		case "可更新":
+			badge(status, amber, amberTint)
+		case "已安装":
+			badge(status, green, greenTint)
+		default:
+			badge(status, s.Palette.TextMuted, rail)
+		}
+		if status == "已安装" {
+			ui.Button("卸载").Style(s.Width(76)).Disabled(a.busy).OnClick(func() { a.action(uninstall, id) })
+		} else {
 			label := "安装"
 			if installed {
-				status = "已安装 " + c.Version
 				label = "更新"
-				if newer(v, c.Version) {
-					status = "可更新 " + c.Version
-				}
 			}
-			if it.Err != "" {
-				status = it.Err
-			} else if v != "" {
-				status += "  ·  最新 " + v
-				if strings.Contains(v, "-") {
-					status += "（预发布）"
-				}
-			}
-			ui.Row().Style(card).Children(func() {
-				ui.Checkbox(a.picks[id], it.Mod.Name).Style(s.Width(140))
-				ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() { ui.Text(status); ui.Text(it.Origin+"  /  "+id).Style(muted, s.SingleLine(true)) })
-				if installed {
-					a.button("卸载", func() { a.action(uninstall, id) })
-				}
-				if !installed || newer(v, c.Version) {
-					ui.Button(label).Disabled(func() bool { return a.busy.Get() || v == "" || it.Err != "" }).OnClick(func() { a.action(install, id) })
-				}
-			})
+			ui.PrimaryButton(label).Style(s.Width(76)).Disabled(func() bool { return a.busy.Get() || a.local.Root == "" || v == "" || it.Err != "" }).OnClick(func() { a.action(install, id) })
 		}
-		if len(visible) == 0 {
-			ui.Text("没有匹配的 MOD").Style(muted)
-		}
-	})
-}
-func (a *desktop) loaderPage() {
-	ui.Column().Style(card).Children(func() {
-		ui.Text(a.loaderStatus()).Style(strong)
-		ui.Text(fmt.Sprintf("可用修订 r%d · API %d", a.dfl.Revision, a.dfl.API))
-		ui.Text(dll).Style(muted)
-		if h := a.local.Files[dll].Original; h != "" {
-			ui.Text("原版备份 SHA256：" + h).Style(muted)
-		}
-		ui.Text("保留 dfl/ANY_VERSION，允许未验证游戏版本加载插件。")
-		row(func() {
-			ui.PrimaryButton("安装 / 更新 DFL").Disabled(a.busy).OnClick(func() { a.action(install, coreID) })
-			a.button("完整性检查", func() { a.action("完整性检查") })
-			if a.local.Revision != 0 {
-				a.button(repair, func() { a.action(repair, coreID) })
-				a.button("卸载 DFL", func() { a.action(uninstall, coreID) })
-			}
-		})
-		for _, id := range slices.Sorted(maps.Keys(a.local.Components)) {
-			if id != coreID {
-				ui.Text("依赖 DFL：" + a.local.Components[id].Name)
-			}
-		}
-	})
-}
-func (a *desktop) cleanup() {
-	a.directory()
-	ui.Column().Style(card).Children(func() {
-		ui.Text(fmt.Sprintf("受管文件：%d", len(a.local.Files))).Style(strong)
-		ui.Text("仅处理受管文件。未知 DLL、其他注入器、存档与用户战报保留。")
-		ui.Checkbox(a.configs, "同时删除管理器创建的多人扩容配置（含用户修改）")
-		row(func() {
-			for _, op := range []string{migrate, "恢复事务", clean} {
-				a.button(op, func() { a.action(op) })
-			}
-		})
-		for _, p := range slices.Sorted(maps.Keys(a.local.Files)) {
-			ui.Text(p).Style(muted)
-		}
-	})
-}
-func (a *desktop) settingsPage() {
-	a.directory()
-	ui.Column().Style(card).Children(func() {
-		ui.Text("Defilade MOD Manager  " + version).Style(strong)
-		if newer(a.update.Version, version) {
-			a.button("下载 "+a.update.Version, a.downloadUpdate)
-			ui.Text(a.update.Notes)
-		}
-		row(func() {
-			a.button("清除下载缓存", func() {
-				a.run("清除缓存", func(context.Context, *network) (func(), string, error) {
-					return nil, "缓存已清除", os.RemoveAll(filepath.Join(dataDir, "cache"))
-				})
-			})
-			a.button("打开日志目录", func() { mygo.Shell.OpenPath(dataDir) })
-		})
-	})
-	ui.Text("操作日志").Style(strong)
-	ui.Text(a.log).Style(muted)
-}
-func (a *desktop) networkPage() {
-	mode, addr, user, password, strategy := ui.NewSignal(a.cfg.Mode), ui.NewSignal(a.cfg.Proxy), ui.NewSignal(a.cfg.User), ui.NewSignal(a.cfg.Password), ui.NewSignal(a.cfg.Strategy)
-	ui.Column().Style(card).Children(func() {
-		row(func() {
-			ui.Text("网络代理").Style(strong)
-			ui.Select(mode, []string{system, direct, custom})
-			ui.Spacer()
-			ui.Text("下载策略")
-			ui.Select(strategy, []string{only, first, mirrorsFirst, automatic})
-		})
-		ui.Show(func() bool { return mode.Get() == custom }, func() {
-			ui.TextInput(addr).Placeholder("http://127.0.0.1:7890 或 socks5h://127.0.0.1:1080")
-			row(func() {
-				ui.TextInput(user).Placeholder("用户名（可选）").Style(s.Grow(1))
-				ui.TextInput(password).Password(true).Placeholder("密码").Style(s.Grow(1))
-			})
-		})
-		read := func() settings {
-			c := a.cfg
-			c.Mode = mode.Peek()
-			c.Proxy = strings.TrimSpace(addr.Peek())
-			c.User = user.Peek()
-			c.Password = password.Peek()
-			c.Strategy = strategy.Peek()
-			return c
-		}
-		row(func() {
-			a.button("保存网络设置", func() {
-				c := read()
-				cl, e := httpClient(c)
-				if e != nil {
-					a.notify(e.Error())
-					return
-				}
-				cl.CloseIdleConnections()
-				if !a.save(c) {
-					return
-				}
-				if c.Password != "" {
-					e = mygo.Secrets.Set("proxy", []byte(c.Password))
-				} else {
-					e = mygo.Secrets.Delete("proxy")
-				}
-				if e != nil {
-					a.notify("密码仅本次有效：" + e.Error())
-					return
-				}
-				a.notify("网络设置已保存")
-			})
-			a.button("测试连接与镜像", func() {
-				c := read()
-				a.run("测速", func(ctx context.Context, _ *network) (func(), string, error) {
-					n, e := connect(c, func(string, float64) {})
-					if e != nil {
-						return nil, "", e
+		ui.Button("").Label(it.Mod.Name+" 更多操作").Style(flat, s.Padding(6)).Disabled(a.busy).Children(func() { icon("more") }).Menu(func(m *ui.Menu) {
+			if id == "battle_reports" && installed {
+				m.Item("打开战报").OnClick(func() {
+					p, e := checked(a.local.Root, report)
+					if e == nil {
+						e = mygo.Shell.OpenPath(p)
 					}
-					defer n.client.CloseIdleConnections()
-					result := n.testNetwork(ctx)
-					mygo.Dialog.Message(mygo.MessageOptions{Parent: a.win, Message: "网络测试", Detail: result})
-					return nil, result, nil
+					if e != nil {
+						a.notify(e.Error())
+					}
 				})
-			})
+			}
+			if it.Mod.Provider == "github" {
+				m.Item("项目与更新记录").OnClick(func() { mygo.Shell.OpenExternal("https://github.com/" + it.Mod.Repo + "/releases") })
+			}
+			if installed {
+				m.Item("打开插件目录").OnClick(func() {
+					p, e := checked(a.local.Root, "dfl/plugins/"+id)
+					if e == nil {
+						mygo.Shell.OpenPath(p)
+					}
+				})
+				if status == "可更新" {
+					m.Item("卸载").OnClick(func() { a.action(uninstall, id) })
+				}
+			}
+			m.Item("复制插件 ID").OnClick(func() { mygo.Clipboard.WriteText(id) })
 		})
 	})
-	a.endpoints(true)
-}
-func (a *desktop) endpoints(mirror bool) {
-	list := a.cfg.Sources
-	title := "外部 MOD 数据源"
-	hint := "HTTPS JSON 地址或本地 JSON 完整路径"
-	if mirror {
-		list = a.cfg.Mirrors
-		title = "GitHub 下载镜像"
-		hint = "https://mirror.example.com/{url}"
-	} else {
-		ui.Text("官方 · 多人扩容、性能优化、战报分析").Style(muted)
-	}
-	input, kind := ui.NewSignal(""), ui.NewSignal("全部")
-	edit := -1
-	save := func(entries []endpoint) {
-		cfg := a.cfg
-		if mirror {
-			cfg.Mirrors = entries
-		} else {
-			cfg.Sources = entries
-		}
-		if a.save(cfg) {
-			a.invalidate()
-			if !mirror {
-				a.refresh()
-			} else {
-				a.notify("镜像设置已保存")
-			}
-		}
-	}
-	ui.Text(title).Style(strong)
-	row(func() {
-		ui.TextInput(input).Placeholder(hint).Style(s.Grow(1))
-		if mirror {
-			ui.Select(kind, []string{"全部", "raw", "release"})
-		}
-		a.button("添加 / 保存", func() {
-			e := endpoint{Address: strings.TrimSpace(input.Peek()), Kind: kind.Peek()}
-			if mirror && !validMirror(e.Address) || !mirror && !(secureURL(e.Address) || filepath.IsAbs(e.Address)) {
-				a.notify("请检查地址格式")
-				return
-			}
-			next := slices.Clone(list)
-			if edit < 0 {
-				next = append(next, e)
-			} else {
-				next[edit] = e
-			}
-			if mirror {
-				save(next)
-				return
-			}
-			a.run("检查外部源", func(ctx context.Context, n *network) (func(), string, error) {
-				if !a.confirm("仅添加可信作者的数据源", "MOD 可执行游戏脚本。\n"+e.Address) {
-					return nil, "已取消", nil
-				}
-				src, err := n.source(ctx, e.Address)
-				if err != nil {
-					return nil, "", err
-				}
-				return func() { save(next) }, "已添加 " + src.Name, nil
-			})
-		})
-	})
-	for i, entry := range list {
-		ui.Column().Style(card).Children(func() {
-			ui.Text(entry.Address)
-			row(func() {
-				toggle := "停用"
-				if entry.Disabled {
-					toggle = "启用"
-				}
-				a.button(toggle, func() { next := slices.Clone(list); next[i].Disabled = !entry.Disabled; save(next) })
-				a.button("编辑", func() { edit = i; input.Set(entry.Address); kind.Set(entry.Kind) })
-				a.button("删除", func() { save(slices.Delete(slices.Clone(list), i, i+1)) })
-				if i > 0 {
-					a.button("上移", func() { next := slices.Clone(list); next[i], next[i-1] = next[i-1], next[i]; save(next) })
-				}
-				ui.Spacer()
-				if mirror {
-					ui.Text(entry.Kind).Style(muted)
-				}
-				a.button("测试", func() {
-					a.run("测试", func(ctx context.Context, n *network) (func(), string, error) {
-						if !mirror {
-							src, e := n.source(ctx, entry.Address)
-							return nil, fmt.Sprintf("%s · %d 个 MOD", src.Name, len(src.Mods)), e
-						}
-						k := entry.Kind
-						if k == "全部" {
-							k = "raw"
-						}
-						ms, e := n.probe(ctx, entry, k)
-						if e != nil {
-							return nil, "", e
-						}
-						return func() { next := slices.Clone(list); next[i].Latency = ms; save(next) }, fmt.Sprintf("%d ms", ms), nil
-					})
-				})
-			})
-		})
-	}
 }
 func main() {
 	if !mygo.App.RequestSingleInstanceLock() {
@@ -461,23 +351,15 @@ func main() {
 			mygo.App.Quit()
 			return
 		}
+		normalize(&cfg)
 		secret, _ := mygo.Secrets.Get("proxy")
 		cfg.Password = string(secret)
 		a := newDesktop(cfg)
-		a.win = mygo.NewWindow(mygo.WindowOptions{Title: "Defilade MOD Manager", Width: 1060, Height: 720, MinWidth: 900, MinHeight: 570, Content: ui.View(a.view)})
+		a.win = mygo.NewWindow(mygo.WindowOptions{Title: "Defilade MOD Manager", Width: 1080, Height: 750, MinWidth: 940, MinHeight: 640, Content: ui.View(a.view)})
+		a.win.SetIcon(logoPNG)
 		a.win.OnReadyToShow(func() {
 			if len(os.Args) == 2 && os.Args[1] == "--ci-capture" {
-				go func() {
-					time.Sleep(700 * time.Millisecond)
-					png, e := a.win.CapturePage()
-					if e != nil {
-						log.Fatal(e)
-					}
-					if e = os.WriteFile("window.png", png, 0600); e != nil {
-						log.Fatal(e)
-					}
-					mygo.App.Quit()
-				}()
+				go a.capture()
 				return
 			}
 			a.host.Post(func() { a.scan(true) })
@@ -486,4 +368,22 @@ func main() {
 	if e := mygo.App.Run(); e != nil {
 		log.Fatal(e)
 	}
+}
+func (a *desktop) capture() {
+	for i, page := range pages {
+		a.host.Post(func() { a.page.Set(page) })
+		time.Sleep(500 * time.Millisecond)
+		png, e := a.win.CapturePage()
+		if e != nil {
+			log.Fatal(e)
+		}
+		name := "window.png"
+		if i > 0 {
+			name = fmt.Sprintf("window.%d.png", i)
+		}
+		if e = os.WriteFile(name, png, 0600); e != nil {
+			log.Fatal(e)
+		}
+	}
+	mygo.App.Quit()
 }

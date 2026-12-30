@@ -16,32 +16,43 @@ import (
 )
 
 type confirmation struct {
-	title, detail string
-	accept        chan struct{}
+	title, detail, summary string
+	danger                 bool
+	accept                 chan struct{}
 }
 
 type desktop struct {
-	win                                    *mygo.Window
-	host                                   *ui.Context
-	cfg                                    settings
-	local                                  state
-	items                                  map[string]item
-	dfl                                    loader
-	update                                 candidate
-	games                                  []string
-	page, status, query, filter, game, log *ui.Signal[string]
-	busy, configs                          *ui.Signal[bool]
-	progress                               *ui.Signal[float64]
-	revision                               *ui.Signal[int]
-	picks                                  map[string]*ui.Signal[bool]
-	cancel                                 context.CancelFunc
-	preview                                *ui.Signal[*confirmation]
+	win                               *mygo.Window
+	host                              *ui.Context
+	cfg                               settings
+	local                             state
+	items                             map[string]item
+	dfl                               loader
+	update                            candidate
+	games                             []string
+	page, status, query, filter, game *ui.Signal[string]
+	busy, editing                     *ui.Signal[bool]
+	health                            *ui.Signal[backupInfo]
+	activity                          *ui.Signal[[]event]
+	sourceInfo                        map[string]string
+	cacheSize                         *ui.Signal[string]
+	progress                          *ui.Signal[float64]
+	revision                          *ui.Signal[int]
+	picks                             map[string]*ui.Signal[bool]
+	cancel                            context.CancelFunc
+	preview                           *ui.Signal[*confirmation]
 }
 
-func defaultSettings() settings { return settings{Mode: system, Strategy: first} }
+func defaultSettings() settings {
+	return settings{Mode: direct, Strategy: only, Theme: follow, CheckUpdates: true}
+}
 func newDesktop(c settings) *desktop {
 	d, _ := parseLoader(baseline)
-	a := &desktop{cfg: c, dfl: d, items: map[string]item{}, local: empty(""), picks: map[string]*ui.Signal[bool]{}, page: ui.NewSignal(pages[0]), status: ui.NewSignal("就绪"), game: ui.NewSignal(c.Game), query: ui.NewSignal(""), filter: ui.NewSignal("全部"), log: ui.NewSignal(""), busy: ui.NewSignal(false), configs: ui.NewSignal(false), revision: ui.NewSignal(0), progress: ui.NewSignal(-1.0)}
+	a := &desktop{cfg: c, dfl: d, items: map[string]item{}, local: empty(""), picks: map[string]*ui.Signal[bool]{}, page: ui.NewSignal(pages[0]), status: ui.NewSignal("就绪"), game: ui.NewSignal(c.Game), query: ui.NewSignal(""), filter: ui.NewSignal("全部"), busy: ui.NewSignal(false), editing: ui.NewSignal(false), revision: ui.NewSignal(0), progress: ui.NewSignal(-1.0)}
+	a.health = ui.NewSignal(backupInfo{Title: "尚未选择游戏"})
+	a.activity = ui.NewSignalFunc([]event(nil), nil)
+	a.sourceInfo = map[string]string{}
+	a.cacheSize = ui.NewSignal("计算中")
 	a.preview = ui.NewSignal[*confirmation](nil)
 	for _, m := range official {
 		a.items[m.ID] = item{Mod: m, Origin: "官方"}
@@ -65,10 +76,7 @@ func (a *desktop) notify(msg string) {
 	if msg == "" {
 		return
 	}
-	a.status.Set(msg)
-	line := time.Now().Format("15:04:05") + "  " + msg + "\n"
-	text := []rune(line + a.log.Peek())
-	a.log.Set(string(text[:min(len(text), 8000)]))
+	a.record("游戏目录", "提示", msg)
 }
 
 var privateURL = regexp.MustCompile(`(?i)https?://\S+`)
@@ -125,12 +133,16 @@ func (a *desktop) run(label string, fn job) {
 		if errors.Is(e, context.Canceled) {
 			msg = "已取消"
 		}
-		if msg != "" {
-			logEvent(msg)
+		level := "成功"
+		if e != nil {
+			level = "失败"
+		}
+		if strings.Contains(msg, "已取消") || strings.Contains(msg, "；") || strings.Contains(msg, "清单：") || strings.Contains(msg, "检查完成 · ") && strings.Count(msg, " · ") > 1 {
+			level = "提示"
 		}
 		a.host.Post(func() {
 			a.busy.Set(false)
-			a.notify(msg)
+			a.record(label, level, msg)
 			if apply != nil {
 				apply()
 			}
@@ -155,10 +167,15 @@ func (a *desktop) selectGame(root string) {
 	}
 	a.local = s
 	a.game.Set(p)
+	a.editing.Set(false)
 	a.invalidate()
 	a.notify("已选择 " + p)
+	a.inspect()
 	if pending(p) {
-		a.notify("上次操作中断，请打开备份与清理恢复")
+		a.page.Set(pages[2])
+		a.notify("上次操作中断，请先恢复上次操作")
+	} else if s.Generation == 0 && hasLegacy(p) {
+		a.autoMigrate()
 	}
 }
 func (a *desktop) scan(start bool) {
@@ -177,7 +194,7 @@ func (a *desktop) scan(start bool) {
 			default:
 				a.notify("找到多个安装，请选择游戏目录")
 			}
-			if start {
+			if start && !a.busy.Peek() && !pendingGame(a.local) && a.cfg.CheckUpdates {
 				a.refresh()
 			}
 		}, "", nil
@@ -186,6 +203,8 @@ func (a *desktop) scan(start bool) {
 func (a *desktop) refresh() {
 	a.run("正在检查更新", func(ctx context.Context, n *network) (func(), string, error) {
 		rows := map[string]item{}
+		info := map[string]string{}
+		origins := map[string]string{}
 		var issues []string
 		for _, m := range official {
 			rows[m.ID] = item{Mod: m, Origin: "官方"}
@@ -197,14 +216,20 @@ func (a *desktop) refresh() {
 			s, e := n.source(ctx, address.Address)
 			if e != nil {
 				issues = append(issues, e.Error())
+				info[address.Address] = "连接失败：" + e.Error()
 				continue
 			}
+			info[address.Address] = fmt.Sprintf("%s  ·  %d 个 MOD  ·  已连接", s.Name, len(s.Mods))
 			for _, m := range s.Mods {
 				if old, exists := rows[m.ID]; exists {
-					old.Err = "多个源同 ID，请停用冲突源"
+					old.Err = "来源冲突：" + old.Origin + " / " + s.Name
+					for _, k := range []string{origins[m.ID], address.Address} {
+						info[k] += " · 冲突 " + m.ID + "（" + old.Origin + " / " + s.Name + "）"
+					}
 					rows[m.ID] = old
 					continue
 				}
+				origins[m.ID] = address.Address
 				rows[m.ID] = item{Mod: m, Origin: s.Name}
 			}
 		}
@@ -239,11 +264,11 @@ func (a *desktop) refresh() {
 		if newer(update.Version, version) {
 			msg = "管理器可更新至 " + update.Version + " · " + msg
 		}
-		return func() { a.items = rows; a.dfl = d; a.update = update; a.invalidate() }, msg, nil
+		return func() { a.items = rows; a.dfl = d; a.update = update; a.sourceInfo = info; a.invalidate() }, msg, nil
 	})
 }
 func (a *desktop) action(action string, ids ...string) {
-	s, d, rows, configs := a.local, a.dfl, a.items, a.configs.Peek()
+	s, d, rows := a.local, a.dfl, a.items
 	if s.Root == "" || s.Root != a.game.Peek() {
 		a.notify("请先应用正确的游戏目录")
 		return
@@ -258,29 +283,34 @@ func (a *desktop) action(action string, ids ...string) {
 				a.local = next
 			}
 			a.invalidate()
+			a.inspect()
 		}
 		switch action {
 		case "完整性检查":
 			return nil, "受管文件及原件校验通过", integrity(s)
-		case "恢复事务":
+		case recoverAction:
 			e := recoverPlan(s.Root)
 			return reload, "事务已恢复", e
 		}
-		p, e := n.build(ctx, s, action, ids, rows, d, configs)
+		requested := action
+		if action == restore || action == removeMods {
+			action = uninstall
+		}
+		p, e := n.build(ctx, s, action, ids, rows, d, action == clean)
 		if e != nil {
 			return nil, "", e
 		}
 		if len(p.changes) == 0 && action != migrate && maps.Equal(p.next.Files, s.Files) && maps.Equal(p.next.Components, s.Components) {
 			return nil, "无需变更", nil
 		}
-		title := action + " · 确认文件变更"
+		title := requested + " · 确认文件变更"
 		if s.Revision == 0 && p.next.Revision != 0 && action != migrate {
 			title += "（含 DFL）"
 		}
 		if action == uninstall && slices.Contains(ids, coreID) {
 			title += "（含全部受管插件）"
 		}
-		request := &confirmation{title, p.preview(), make(chan struct{}, 1)}
+		request := &confirmation{title: title, detail: p.preview(), summary: p.summary(), danger: action == clean, accept: make(chan struct{}, 1)}
 		a.host.Post(func() { a.preview.Set(request); a.status.Set("请核对变更路径") })
 		select {
 		case <-ctx.Done():
@@ -292,7 +322,7 @@ func (a *desktop) action(action string, ids ...string) {
 		if e = p.commit(ctx, n.progress); e != nil {
 			return reload, "", e
 		}
-		msg := action + "完成"
+		msg := requested + "完成"
 		if len(p.kept) > 0 {
 			msg += " · 保留项：" + strings.Join(p.kept, "、")
 		}

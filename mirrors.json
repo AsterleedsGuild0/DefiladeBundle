@@ -1,0 +1,8 @@
+{
+  "mirrors": [
+    {"name":"GH-Proxy", "prefix":"https://gh-proxy.com/", "release":true, "raw":true},
+    {"name":"GHProxy.net", "prefix":"https://ghproxy.net/", "release":true, "raw":false},
+    {"name":"EdNovas", "prefix":"https://github.ednovas.xyz/", "release":true, "raw":false},
+    {"name":"ImCiel", "prefix":"https://ghproxy.imciel.com/", "release":true, "raw":false}
+  ]
+}

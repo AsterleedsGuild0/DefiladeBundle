@@ -37,12 +37,14 @@ type journal struct {
 	Generation uint64
 	Changes    []change
 	Created    []string
+	Retire     map[string]string `json:",omitempty"`
 }
 type plan struct {
 	old, next state
 	changes   map[string]change
 	payload   map[string][]byte
 	originals map[string][]byte
+	retire    map[string]string
 	kept      []string
 }
 
@@ -154,7 +156,17 @@ func verified(root, h string) (string, error) {
 }
 func (p *plan) prepare() (journal, error) {
 	root := p.old.Root
-	j := journal{Root: root, Generation: p.next.Generation}
+	j := journal{Root: root, Generation: p.next.Generation, Retire: p.retire}
+	if len(p.retire) > 0 {
+		if err := integrityWithoutBackup(p.next); err != nil {
+			return j, err
+		}
+		for k, h := range p.retire {
+			if got, e := current(root, legacy+"/"+k); e != nil || got != h {
+				return j, fmt.Errorf("旧版记录已改变：%s", k)
+			}
+		}
+	}
 	var needed uint64
 	for _, c := range p.changes {
 		got, e := current(root, c.Path)
@@ -298,6 +310,11 @@ func finish(root string, j journal, s state) error {
 			}
 		}
 	} else {
+		if len(j.Retire) > 0 {
+			if err := retireLegacy(s, j.Retire); err != nil {
+				return err
+			}
+		}
 		dirs = slices.Collect(maps.Keys(s.Dirs))
 	}
 	slices.Sort(dirs)
@@ -305,16 +322,8 @@ func finish(root string, j journal, s state) error {
 		if !managedDir(d) {
 			return errors.New("目录记录异常")
 		}
-		dir, e := checked(root, d)
-		if e != nil {
-			return e
-		}
-		items, e := os.ReadDir(dir)
-		if e == nil && len(items) == 0 {
-			e = os.Remove(dir)
-		}
-		if e != nil && !os.IsNotExist(e) {
-			return e
+		if err := removeEmpty(root, d); err != nil {
+			return err
 		}
 	}
 	if e := os.Remove(filepath.Join(root, journalFile)); e != nil {

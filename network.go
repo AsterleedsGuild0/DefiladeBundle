@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,26 +13,32 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
 
-const only = "仅官方"
+const only = "GitHub 官方"
 const first = "官方优先"
-const mirrorsFirst = "镜像优先"
 const automatic = "自动选择"
 
+//go:embed mirrors.json
+var builtinMirrors []byte
+
 type endpoint struct {
-	Address  string
-	Disabled bool
-	Kind     string
-	Latency  int64
+	Address      string
+	Disabled     bool
+	Name         string
+	Raw, Release bool
 }
 type settings struct {
 	Game, Mode, Proxy, User, Strategy string
 	Password                          string `json:"-"`
-	Sources, Mirrors                  []endpoint
+	Sources                           []endpoint
+	Mirrors                           []endpoint `json:"-"`
+	Theme                             string
+	CheckUpdates                      bool
+	NetworkVersion                    int
+	Timings                           map[string]measurement
 }
 type network struct {
 	cfg      settings
@@ -51,40 +58,91 @@ func secureURL(raw string) bool {
 	u, e := url.Parse(raw)
 	return e == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == ""
 }
-func mirrorURL(pattern, raw string) string {
-	return strings.ReplaceAll(strings.ReplaceAll(pattern, "{encodedUrl}", url.QueryEscape(raw)), "{url}", raw)
+func parseMirrors(b []byte) ([]endpoint, error) {
+	var list struct {
+		Mirrors []struct {
+			Name, Prefix string
+			Release, Raw bool
+		}
+	}
+	if json.Unmarshal(b, &list) != nil || len(list.Mirrors) < 1 || len(list.Mirrors) > 12 {
+		return nil, errors.New("镜像清单无效")
+	}
+	seen := map[string]bool{only: true, first: true, automatic: true}
+	var out []endpoint
+	for _, m := range list.Mirrors {
+		u, e := url.Parse(m.Prefix)
+		if e != nil || !secureURL(m.Prefix) || u.RawQuery != "" || u.Path != "/" || m.Name == "" || seen[m.Name] || (!m.Release && !m.Raw) {
+			return nil, errors.New("镜像地址或名称无效")
+		}
+		seen[m.Name] = true
+		out = append(out, endpoint{Name: m.Name, Address: m.Prefix, Raw: m.Raw, Release: m.Release})
+	}
+	return out, nil
 }
-func validMirror(p string) bool {
-	a, err := url.Parse(p)
-	return err == nil && secureURL(p) && !strings.ContainsAny(a.Host, "{}") && strings.Count(p, "{url}")+strings.Count(p, "{encodedUrl}") == 1
+func normalize(c *settings) {
+	if c.NetworkVersion == 0 {
+		if c.Mode != custom {
+			c.Mode = direct
+		}
+		c.Strategy = only
+		c.NetworkVersion = 1
+	}
+	c.Mirrors, _ = parseMirrors(builtinMirrors)
+	if c.Strategy != only {
+		if b, e := os.ReadFile(filepath.Join(dataDir, "mirrors.json")); e == nil {
+			if list, e := parseMirrors(b); e == nil {
+				c.Mirrors = list
+			}
+		}
+	}
+	if !slices.Contains(options(*c), c.Strategy) {
+		c.Strategy = only
+	}
+}
+func options(c settings) []string {
+	names := []string{only, automatic, first}
+	for _, m := range c.Mirrors {
+		names = append(names, m.Name)
+	}
+	return names
+}
+func routeName(strategy string) string {
+	if strategy == "" {
+		return only
+	}
+	return strategy
 }
 func (n *network) routes(raw, kind string) []endpoint {
-	official := endpoint{Address: raw}
-	u, _ := url.Parse(raw)
-	if n.cfg.Strategy == only || u == nil || u.Host != "github.com" && u.Host != "raw.githubusercontent.com" || u.RawQuery != "" {
-		return []endpoint{official}
+	origin := endpoint{Name: only}
+	u, e := url.Parse(raw)
+	strategy := n.cfg.Strategy
+	if strategy == only || strategy == "" || e != nil || u.Host != "github.com" && u.Host != "raw.githubusercontent.com" || u.RawQuery != "" {
+		return []endpoint{origin}
 	}
-	var list []endpoint
+	list := []endpoint{origin}
 	for _, m := range n.cfg.Mirrors {
-		if !m.Disabled && !n.blocked[m.Address] && validMirror(m.Address) && (m.Kind == kind || m.Kind == "全部") {
+		if n.blocked[m.Address] || kind == "raw" && !m.Raw || kind == "release" && !m.Release {
+			continue
+		}
+		if strategy == m.Name {
+			return []endpoint{m, origin}
+		}
+		if strategy == automatic || strategy == first {
 			list = append(list, m)
 		}
 	}
-	if n.cfg.Strategy == automatic {
-		slices.SortStableFunc(list, func(a, b endpoint) int {
-			if a.Latency == b.Latency {
-				return 0
+	if strategy == automatic {
+		rank := func(m endpoint) int64 {
+			v := n.cfg.Timings[m.Name+"/"+kind].MS
+			if v <= 0 {
+				return 1 << 50
 			}
-			if a.Latency > 0 && (b.Latency == 0 || a.Latency < b.Latency) {
-				return -1
-			}
-			return 1
-		})
+			return v
+		}
+		slices.SortStableFunc(list, func(a, b endpoint) int { return int(rank(a) - rank(b)) })
 	}
-	if n.cfg.Strategy == first {
-		return append([]endpoint{official}, list...)
-	}
-	return append(list, official)
+	return list
 }
 func (n *network) get(ctx context.Context, addr string, headers http.Header) (*http.Response, error) {
 	if !secureURL(addr) {
@@ -167,7 +225,7 @@ func (n *network) download(ctx context.Context, a candidate, kind string) (strin
 	}
 	var errs []error
 	for _, m := range n.routes(a.URL, kind) {
-		addr := mirrorURL(m.Address, a.URL)
+		addr := m.Address + a.URL
 		if e := n.transfer(ctx, addr, dst, a); e == nil {
 			return dst, nil
 		} else {
@@ -236,6 +294,8 @@ func (n *network) transfer(ctx context.Context, addr, dst string, a candidate) e
 	_ = os.WriteFile(tagPath, []byte(r.Header.Get("ETag")), 0600)
 	buf := make([]byte, 64<<10)
 	last := time.Time{}
+	start := time.Now()
+	initial := offset
 	u, _ := url.Parse(addr)
 	timer := time.AfterFunc(20*time.Second, cancel)
 	defer timer.Stop()
@@ -256,7 +316,8 @@ func (n *network) transfer(ctx context.Context, addr, dst string, a candidate) e
 				if a.Size > 0 {
 					progress = float64(offset) / float64(a.Size)
 				}
-				n.progress("下载 "+a.Name+" · "+u.Hostname(), progress)
+				speed := int64(float64(offset-initial) / max(time.Since(start).Seconds(), 0.01))
+				n.progress("下载 "+a.Name+" · "+u.Hostname()+" · "+byteSize(speed)+"/s", progress)
 				last = time.Now()
 			}
 		}
@@ -277,23 +338,17 @@ func (n *network) transfer(ctx context.Context, addr, dst string, a candidate) e
 	}
 	return os.Rename(temp, dst)
 }
-func (n *network) probe(ctx context.Context, m endpoint, kind string) (int64, error) {
-	d, _ := parseLoader(baseline)
-	p := "dfl/RELEASE"
-	a := candidate{URL: "https://raw.githubusercontent.com/" + loaderRepo + "/" + d.Commit + "/packages/core/files/" + p, Hash: d.Files[p]}
-	if kind == "release" {
-		var e error
-		a, e = n.latest(ctx, official[0])
-		if e != nil {
-			return 0, e
-		}
-	}
-	addr := a.URL
-	if m.Address != "" {
-		addr = mirrorURL(m.Address, addr)
-	}
+
+type measurement struct {
+	MS  int64
+	Err string
+}
+
+func (n *network) probe(ctx context.Context, m endpoint, a candidate) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
 	start := time.Now()
-	r, e := n.get(ctx, addr, nil)
+	r, e := n.get(ctx, m.Address+a.URL, nil)
 	if e != nil {
 		return 0, e
 	}
@@ -308,28 +363,44 @@ func (n *network) probe(ctx context.Context, m endpoint, kind string) (int64, er
 	}
 	return max(1, time.Since(start).Milliseconds()), nil
 }
-func (n *network) testNetwork(ctx context.Context) string {
-	var result []string
-	for _, m := range append([]endpoint{{Kind: "全部"}}, n.cfg.Mirrors...) {
-		if m.Disabled {
-			continue
-		}
-		name := "官方"
-		if m.Address != "" {
-			u, _ := url.Parse(m.Address)
-			name = u.Host
-		}
-		for _, kind := range []string{"raw", "release"} {
-			if m.Kind != kind && m.Kind != "全部" {
+func (n *network) measure(ctx context.Context, all bool) map[string]measurement {
+	d, _ := parseLoader(baseline)
+	raw := candidate{URL: "https://raw.githubusercontent.com/" + loaderRepo + "/" + d.Commit + "/packages/core/files/dfl/RELEASE", Hash: d.Files["dfl/RELEASE"]}
+	start := time.Now()
+	asset, err := n.latest(ctx, official[0])
+	result := map[string]measurement{"api": {MS: max(1, time.Since(start).Milliseconds())}}
+	if err != nil {
+		result["api"] = measurement{Err: err.Error()}
+	}
+	lines := []endpoint{{Name: only, Raw: true, Release: true}}
+	if all {
+		lines = append(lines, n.cfg.Mirrors...)
+	}
+	for _, m := range lines {
+		for _, kind := range []string{"release", "raw"} {
+			if ctx.Err() != nil {
+				return result
+			}
+			if kind == "raw" && !m.Raw || kind == "release" && !m.Release {
 				continue
 			}
-			ms, e := n.probe(ctx, m, kind)
-			msg := strconv.FormatInt(ms, 10) + " ms"
-			if e != nil {
-				msg = e.Error()
+			n.progress("测速 · "+m.Name+" / "+kind, -1)
+			file := raw
+			key := m.Name + "/" + kind
+			if kind == "release" {
+				if err != nil {
+					result[key] = measurement{Err: "官方 API 不可用"}
+					continue
+				}
+				file = asset
 			}
-			result = append(result, name+" "+kind+"："+msg)
+			ms, e := n.probe(ctx, m, file)
+			r := measurement{MS: ms}
+			if e != nil {
+				r.Err = e.Error()
+			}
+			result[key] = r
 		}
 	}
-	return strings.Join(result, "\n")
+	return result
 }

@@ -212,9 +212,27 @@ func TestDownloadIntegrity(t *testing.T) {
 	p, e := n.download(t.Context(), a, "release")
 	must(t, e)
 	expect(t, filepath.Dir(p), filepath.Base(p), data)
-	n.cfg = settings{Strategy: mirrorsFirst, Mirrors: []endpoint{{Address: "https://mirror.example/{url}", Kind: "release"}}}
-	if n.routes("https://github.com/o/r", "release")[0].Address != "https://mirror.example/{url}" || len(n.routes("https://other.example/o/r", "release")) != 1 {
+	n.cfg = settings{Strategy: "GH-Proxy", NetworkVersion: 1}
+	normalize(&n.cfg)
+	if n.routes("https://github.com/o/r", "release")[0].Address != "https://gh-proxy.com/" || len(n.routes("https://other.example/o/r", "release")) != 1 {
 		t.Fatal("mirror routing")
+	}
+}
+func TestDefaultRoutes(t *testing.T) {
+	c := defaultSettings()
+	normalize(&c)
+	n := network{cfg: c}
+	asset := "https://github.com/o/r/releases/download/v1/file.zip"
+	if c.Mode != direct || len(n.routes(asset, "release")) != 1 || len(c.Mirrors) != 4 {
+		t.Fatal("unexpected default route")
+	}
+	n.cfg.Strategy = automatic
+	n.cfg.Timings = map[string]measurement{"EdNovas/release": {MS: 4}, only + "/release": {MS: 8}}
+	if n.routes(asset, "release")[0].Name != "EdNovas" || len(n.routes("https://raw.githubusercontent.com/o/r/file", "raw")) != 2 {
+		t.Fatal("mirror selection")
+	}
+	if len(n.routes("https://github.com/o/r?private=yes", "release")) != 1 {
+		t.Fatal("sensitive URL routed to mirror")
 	}
 }
 func TestNativeSelection(t *testing.T) {

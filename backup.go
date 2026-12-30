@@ -1,0 +1,191 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"time"
+)
+
+const (
+	recoverAction = "恢复上次操作"
+	restore       = "恢复原版游戏"
+	removeMods    = "仅卸载所有 MOD"
+)
+
+type backupInfo struct {
+	Title, Detail, Date, Size       string
+	Ready, Pending, Legacy, Blocked bool
+}
+
+func pendingGame(s state) bool { return s.Root != "" && pending(s.Root) }
+func inspectBackup(s state, d loader) backupInfo {
+	if s.Root == "" {
+		return backupInfo{Title: "尚未选择游戏"}
+	}
+	if pendingGame(s) {
+		return backupInfo{Title: "上次操作未完成", Detail: "先恢复上次操作，再继续安装或卸载。", Pending: true}
+	}
+	if s.Generation == 0 && hasLegacy(s.Root) {
+		return backupInfo{Title: "检测到旧版整合包", Detail: "核对历史版本、插件和原版备份后，自动接管并清理已验证的旧记录。", Legacy: true}
+	}
+	if s.Revision == 0 {
+		if len(s.Files) > 0 {
+			return backupInfo{Title: "仅剩个人配置", Detail: "加载器已移除，可以清理剩余的受管配置。"}
+		}
+		return backupInfo{Title: "尚未安装受管 MOD", Detail: "无需还原。"}
+	}
+	info := backupInfo{Title: "原版备份校验失败", Blocked: true}
+	var total int64
+	seen := map[string]bool{}
+	for _, file := range s.Files {
+		h := file.Original
+		if h == "" || seen[h] {
+			continue
+		}
+		seen[h] = true
+		f, e := verified(s.Root, h)
+		if e != nil {
+			info.Detail = e.Error() + "。请保留现有文件，不要覆盖备份。"
+			return info
+		}
+		st, e := os.Stat(f)
+		if e != nil {
+			info.Detail = e.Error()
+			return info
+		}
+		total += st.Size()
+		if h == s.Files[dll].Original {
+			info.Date = st.ModTime().Format("2006-01-02 15:04")
+		}
+	}
+	info.Size = byteSize(total)
+	if h, e := current(s.Root, dll); e != nil || h != s.Files[dll].Hash {
+		info.Title = "游戏 DLL 已改变"
+		info.Detail = "无法确认来源，已阻止还原。请检查 Steam 更新。"
+		if slices.Contains(d.Originals, h) {
+			info.Detail = "检测到 Steam 原版，请在加载器页面选择修复以重新建立备份。"
+		}
+		return info
+	}
+	if e := checkPlugins(s); e != nil {
+		info.Title = "存在未受管的 DFL 插件"
+		info.Detail = e.Error()
+		return info
+	}
+	if e := integrityWithoutBackup(s); e != nil {
+		info.Title = "受管文件有变化"
+		info.Detail = e.Error()
+		return info
+	}
+	info.Title = "原版游戏已备份"
+	info.Detail = "原件与受管文件校验通过，可以还原。"
+	info.Ready = true
+	info.Blocked = false
+	return info
+}
+func (a *desktop) inspect() {
+	s, d := a.local, a.dfl
+	a.health.Set(backupInfo{Title: "正在检查备份…", Blocked: true})
+	go func() {
+		info := inspectBackup(s, d)
+		a.host.Post(func() {
+			if a.local.Root == s.Root && a.local.Generation == s.Generation {
+				a.health.Set(info)
+			}
+		})
+	}()
+}
+func (a *desktop) autoMigrate() {
+	s := a.local
+	d, _ := parseLoader(baseline)
+	a.run("接管旧整合包", func(ctx context.Context, n *network) (func(), string, error) {
+		p, e := n.build(ctx, s, migrate, nil, nil, d, false)
+		if e == nil {
+			e = p.commit(ctx, n.progress)
+		}
+		next, err := readState(s.Root)
+		if err != nil {
+			return nil, "", err
+		}
+		return func() {
+			a.local = next
+			a.inspect()
+			a.invalidate()
+			if e != nil {
+				a.page.Set(pages[2])
+				return
+			}
+			if a.cfg.CheckUpdates {
+				a.refresh()
+			}
+		}, fmt.Sprintf("已接管 DFL 和 %d 个 MOD，已清理核实的旧版记录", max(0, len(next.Components)-1)), e
+	})
+}
+func (p *plan) summary() string {
+	var removed, installed, restored, other []string
+	for _, id := range slices.Sorted(maps.Keys(p.old.Components)) {
+		if _, ok := p.next.Components[id]; !ok {
+			removed = append(removed, p.old.Components[id].Name)
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(p.next.Components)) {
+		if c := p.next.Components[id]; p.old.Components[id] != c {
+			installed = append(installed, c.Name+" "+c.Version)
+		}
+	}
+	for _, c := range p.changes {
+		if c.After != "" && c.After == p.old.Files[c.Path].Original {
+			if c.Path == dll {
+				restored = append(restored, "原版游戏 DLL")
+			} else {
+				restored = append(restored, c.Path)
+			}
+		}
+		if c.After == "" && c.Path == teamsConfig {
+			removed = append(removed, "多人扩容个人配置（含修改）")
+		}
+	}
+	var lines []string
+	for _, group := range []struct {
+		name   string
+		values []string
+	}{{"安装或更新", installed}, {"移除", removed}, {"恢复", restored}, {"保留", p.kept}} {
+		if len(group.values) > 0 {
+			lines = append(lines, group.name+"    "+strings.Join(group.values, "、"))
+		}
+	}
+	if len(p.changes) > 0 && len(installed)+len(removed)+len(restored) == 0 {
+		for _, c := range p.changes {
+			other = append(other, c.Path)
+		}
+		lines = append(lines, fmt.Sprintf("修复 %d 个受管文件", len(other)))
+	}
+	lines = append(lines, "不影响其他 DLL 注入器、游戏存档和玩家战报。")
+	return strings.Join(lines, "\n\n")
+}
+
+type event struct{ Time, Task, Level, Message string }
+
+func (a *desktop) record(task, level, msg string) {
+	if msg == "" {
+		return
+	}
+	a.status.Set(msg)
+	events := a.activity.Peek()
+	line := event{time.Now().Format("15:04:05"), task, level, privateURL.ReplaceAllString(msg, "[URL]")}
+	a.activity.Set(append([]event{line}, events[:min(199, len(events))]...))
+	logEvent(level + "  " + task + "  " + msg)
+}
+func byteSize(n int64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	if n < 1<<20 {
+		return fmt.Sprintf("%.1f KiB", float64(n)/1024)
+	}
+	return fmt.Sprintf("%.2f MiB", float64(n)/(1<<20))
+}

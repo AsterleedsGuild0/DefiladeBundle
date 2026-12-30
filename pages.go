@@ -1,0 +1,475 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+func (a *desktop) plugins() []string {
+	var ids []string
+	for _, id := range slices.Sorted(maps.Keys(a.local.Components)) {
+		if id != coreID {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+func (a *desktop) loaderPage() {
+	a.directory()
+	ui.Column().Style(card).Children(func() {
+		row(func() {
+			tile(pages[1], blue, blueTint)
+			ui.Text("Defilade Framework Loader").Style(strong)
+			ui.Spacer()
+			if a.local.Revision > 0 {
+				badge(fmt.Sprintf("已安装 r%d", a.local.Revision), green, greenTint)
+			}
+		})
+		ui.Text(fmt.Sprintf("可用修订 r%d   ·   API %d   ·   保留 ANY_VERSION，允许加载未验证游戏版本", a.dfl.Revision, a.dfl.API)).Style(muted)
+		if a.local.Root != "" {
+			row(func() {
+				ui.PrimaryButton("安装 / 更新 DFL").Disabled(a.busy).OnClick(func() { a.action(install, coreID) })
+				if a.local.Revision > 0 {
+					a.button("完整性检查", func() { a.action("完整性检查") })
+					a.button(repair, func() { a.action(repair, coreID) })
+					a.button("卸载 DFL", func() { a.action(restore, coreID) })
+				}
+			})
+		}
+		fold("依赖与文件详情", func() {
+			for _, id := range a.plugins() {
+				ui.Text(a.local.Components[id].Name + " 依赖 DFL")
+			}
+			for _, p := range slices.Sorted(maps.Keys(a.dfl.Files)) {
+				ui.Text(p).Style(muted)
+			}
+			if h := a.local.Files[dll].Original; h != "" {
+				ui.Text("原版 SHA256：" + h).Style(muted)
+			}
+		})
+	})
+}
+func (a *desktop) cleanup() {
+	if a.local.Root == "" {
+		a.directory()
+	}
+	ids := a.plugins()
+	ui.Dynamic(func() {
+		h := a.health.Get()
+		ui.Column().Style(card).Children(func() {
+			row(func() {
+				if h.Ready {
+					tile("safe", green, greenTint)
+				} else {
+					tile(pages[2], amber, amberTint)
+				}
+				ui.Column().Style(s.Grow(1), s.Gap(4)).Children(func() { ui.Text(h.Title).Style(strong); ui.Text(h.Detail).Style(muted) })
+				if h.Pending {
+					a.button(recoverAction, func() { a.action(recoverAction) })
+				} else if h.Legacy {
+					a.button("重新接管", a.autoMigrate)
+				} else if a.local.Root != "" {
+					a.button("重新检查", a.inspect)
+				}
+			})
+			if a.local.Root != "" {
+				ui.Text(a.local.Root).Style(muted)
+				if h.Date != "" {
+					ui.Text(fmt.Sprintf("%s    ·    %s    ·    DFL r%d    ·    %d 个 MOD    ·    %d 个受管文件", h.Date, h.Size, a.local.Revision, len(ids), len(a.local.Files)))
+				}
+				fold("查看受管文件", func() {
+					for _, p := range slices.Sorted(maps.Keys(a.local.Files)) {
+						ui.Text(p).Style(muted)
+					}
+				})
+			}
+		})
+		if h.Pending || h.Legacy {
+			return
+		}
+		for _, op := range []struct {
+			name, desc, key string
+			disabled        bool
+			args            []string
+		}{{removeMods, "保留 DFL 和个人配置，之后可重新安装。", pages[0], len(ids) == 0, ids}, {restore, "移除受管 MOD 和 DFL，恢复原版 DLL，保留个人配置。", pages[2], !h.Ready, []string{coreID}}, {clean, "额外删除受管个人配置，包括你修改过的内容。", "trash", h.Blocked || len(a.local.Files) == 0, nil}} {
+			ui.Row().Style(card).Children(func() {
+				if op.name == clean {
+					tile(op.key, red, redTint)
+				} else {
+					tile(op.key, blue, blueTint)
+				}
+				ui.Column().Style(s.Grow(1), s.Gap(5)).Children(func() { ui.Text(op.name).Style(strong); ui.Text(op.desc).Style(muted) })
+				b := ui.Button("查看变更").Disabled(func() bool { return a.busy.Get() || op.disabled }).OnClick(func() { a.action(op.name, op.args...) })
+				if op.name == clean {
+					b.Style(s.TextColor(red))
+				}
+			})
+		}
+		ui.Text("以上操作均需确认，不会清理其他注入器、游戏存档或玩家战报。").Style(muted)
+	})
+}
+func (a *desktop) review(r *confirmation) {
+	ui.ScrollView().Style(s.Grow(1), s.Gap(16)).Children(func() {
+		ui.Text(r.title).Style(strong)
+		ui.Column().Style(card).Children(func() { ui.Text(r.summary); fold("查看文件明细", func() { ui.Text(r.detail).Style(muted) }) })
+	})
+	row(func() {
+		ui.Spacer()
+		ui.Button("取消").OnClick(func() { a.cancel(); a.preview.Set(nil) })
+		label := "确认执行"
+		if r.danger {
+			label = "确认完全清理"
+		}
+		b := ui.PrimaryButton(label).OnClick(func() {
+			a.preview.Set(nil)
+			select {
+			case r.accept <- struct{}{}:
+			default:
+			}
+		})
+		if r.danger {
+			b.Style(s.Background(red))
+		}
+	})
+}
+func (a *desktop) networkPage() {
+	mode, addr, user, password, strategy := ui.NewSignal(a.cfg.Mode), ui.NewSignal(a.cfg.Proxy), ui.NewSignal(a.cfg.User), ui.NewSignal(a.cfg.Password), ui.NewSignal(a.cfg.Strategy)
+	save := func() bool {
+		c := a.cfg
+		c.Mode = mode.Peek()
+		c.Proxy = strings.TrimSpace(addr.Peek())
+		c.User = user.Peek()
+		c.Password = password.Peek()
+		c.Strategy = strategy.Peek()
+		cl, e := httpClient(c)
+		if e != nil {
+			a.notify(e.Error())
+			return false
+		}
+		cl.CloseIdleConnections()
+		changed := c.Password != a.cfg.Password
+		if c.Mode != a.cfg.Mode || c.Proxy != a.cfg.Proxy {
+			c.Timings = nil
+		}
+		if !a.save(c) {
+			return false
+		}
+		a.invalidate()
+		if changed {
+			if c.Password != "" {
+				e = mygo.Secrets.Set("proxy", []byte(c.Password))
+			} else {
+				e = mygo.Secrets.Delete("proxy")
+			}
+			if e != nil {
+				a.notify("密码仅本次有效：" + e.Error())
+				return false
+			}
+		}
+		a.notify("网络设置已保存")
+		return true
+	}
+	ui.Column().Style(card).Children(func() {
+		row(func() {
+			ui.Text("网络代理").Style(strong)
+			ui.Spacer()
+			ui.Select(mode, []string{direct, system, custom}).Style(s.Width(190))
+		})
+		ui.Show(func() bool { return mode.Get() == custom }, func() {
+			ui.TextInput(addr).Placeholder("http://127.0.0.1:7890 或 socks5h://127.0.0.1:1080")
+			row(func() {
+				ui.TextInput(user).Placeholder("用户名（可选）").Style(s.Grow(1))
+				ui.TextInput(password).Password(true).Placeholder("密码").Style(s.Grow(1))
+			})
+		})
+		row(func() {
+			ui.Text("GitHub 下载线路").Style(strong)
+			ui.Spacer()
+			ui.Select(strategy, options(a.cfg)).Style(s.Width(190))
+		})
+		ui.Text(func() string {
+			switch strategy.Get() {
+			case only:
+				return "仅连接官方地址。测速不会访问第三方镜像。"
+			case first:
+				return "官方失败时按列表顺序尝试第三方镜像。"
+			case automatic:
+				return "根据测速结果优先使用耗时最短的线路，未测速时官方优先。"
+			}
+			return "优先使用所选镜像，不支持的资源或失败的请求回退到官方。"
+		}).Style(muted)
+		row(func() {
+			ui.PrimaryButton("保存设置").Disabled(a.busy).OnClick(func() { save() })
+			a.button("保存并测速", func() {
+				if !save() {
+					return
+				}
+				a.run("线路测速", func(ctx context.Context, n *network) (func(), string, error) {
+					res := n.measure(ctx, n.cfg.Strategy != only)
+					if ctx.Err() != nil {
+						return nil, "", ctx.Err()
+					}
+					return func() {
+						c := a.cfg
+						c.Timings = res
+						if a.save(c) {
+							a.invalidate()
+						}
+					}, "测速完成", nil
+				})
+			})
+			if a.cfg.Strategy != only {
+				a.button("刷新镜像列表", a.refreshMirrors)
+			}
+		})
+	})
+	ui.Column().Style(card).Children(func() {
+		cell := func(k string, enabled bool) {
+			text, tip := "未测速", ""
+			if !enabled {
+				text = "—"
+			} else if v, ok := a.cfg.Timings[k]; ok {
+				text = fmt.Sprintf("%d ms", v.MS)
+				if v.Err != "" {
+					text, tip = "失败", v.Err
+				}
+			}
+			ui.Text(text).Style(muted, s.Width(100)).Tooltip(tip)
+		}
+		row(func() {
+			ui.Text("线路").Style(strong)
+			ui.Spacer()
+			for _, label := range []string{"API", "附件", "Raw"} {
+				ui.Text(label).Style(muted, s.Width(100))
+			}
+		})
+		for _, m := range append([]endpoint{{Name: only, Raw: true, Release: true}}, a.cfg.Mirrors...) {
+			row(func() {
+				ui.Text(m.Name).Tooltip(m.Address)
+				ui.Spacer()
+				cell("api", m.Name == only)
+				cell(m.Name+"/release", m.Release)
+				cell(m.Name+"/raw", m.Raw)
+			})
+		}
+		ui.Text("版本和校验值始终来自官方。镜像只传输可校验的文件。").Style(muted)
+	})
+}
+func (a *desktop) refreshMirrors() {
+	a.run("更新镜像列表", func(ctx context.Context, n *network) (func(), string, error) {
+		b, e := n.metadata(ctx, "https://raw.githubusercontent.com/"+project+"/main/mirrors.json")
+		if e != nil {
+			return nil, "", e
+		}
+		if _, e = parseMirrors(b); e != nil {
+			return nil, "", e
+		}
+		if e = atomicWrite(filepath.Join(dataDir, "mirrors.json"), bytes.NewReader(b)); e != nil {
+			return nil, "", e
+		}
+		return func() {
+			c := a.cfg
+			normalize(&c)
+			c.Timings = nil
+			if a.save(c) {
+				a.invalidate()
+			}
+		}, "镜像列表已更新", nil
+	})
+}
+func (a *desktop) sources() {
+	list := a.cfg.Sources
+	input := ui.NewSignal("")
+	edit := -1
+	save := func(next []endpoint) {
+		c := a.cfg
+		c.Sources = next
+		if a.save(c) {
+			a.invalidate()
+			a.refresh()
+		}
+	}
+	ui.Row().Style(card).Children(func() {
+		tile(pages[3], blue, blueTint)
+		ui.Column().Style(s.Gap(5)).Children(func() {
+			ui.Text("官方数据源").Style(strong)
+			ui.Text("多人扩容、性能优化、战报分析").Style(muted)
+		})
+		ui.Spacer()
+		badge("内置  ·  3 个 MOD", blue, blueTint)
+	})
+	ui.Column().Style(card).Children(func() {
+		ui.Text("外部 MOD 数据源").Style(strong)
+		row(func() {
+			ui.TextInput(input).Placeholder("HTTPS 地址或本地 JSON 文件").Style(s.Grow(1))
+			a.button("浏览", func() {
+				paths, e := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Title: "选择 MOD 数据源 JSON"})
+				if e != nil {
+					a.notify(e.Error())
+				} else if len(paths) > 0 {
+					input.Set(paths[0])
+				}
+			})
+			a.button("添加 / 保存", func() {
+				entry := endpoint{Address: strings.TrimSpace(input.Peek())}
+				if !secureURL(entry.Address) && !filepath.IsAbs(entry.Address) {
+					a.notify("请输入 HTTPS 地址或完整路径")
+					return
+				}
+				next := slices.Clone(list)
+				if edit < 0 {
+					next = append(next, entry)
+				} else {
+					next[edit] = entry
+				}
+				a.run("检查外部源", func(ctx context.Context, n *network) (func(), string, error) {
+					if !a.confirm("仅添加可信作者的数据源", "MOD 可执行游戏脚本。\n"+entry.Address) {
+						return nil, "已取消", nil
+					}
+					src, e := n.source(ctx, entry.Address)
+					if e != nil {
+						return nil, "", e
+					}
+					return func() { save(next) }, "已添加 " + src.Name, nil
+				})
+			})
+		})
+	})
+	for i, entry := range list {
+		ui.Column().Style(card).Children(func() {
+			title := a.sourceInfo[entry.Address]
+			toggle := "停用"
+			if title == "" {
+				title = "待检测"
+			}
+			if entry.Disabled {
+				title = "已停用"
+				toggle = "启用"
+			}
+			ui.Text(title).Style(strong)
+			ui.Text(entry.Address).Style(muted)
+			row(func() {
+				a.button(toggle, func() { next := slices.Clone(list); next[i].Disabled = !entry.Disabled; save(next) })
+				a.button("编辑", func() { edit = i; input.Set(entry.Address) })
+				a.button("删除", func() { save(slices.Delete(slices.Clone(list), i, i+1)) })
+				if i > 0 {
+					a.button("上移", func() { next := slices.Clone(list); next[i], next[i-1] = next[i-1], next[i]; save(next) })
+				}
+				a.button("测试", func() {
+					a.run("测试数据源", func(ctx context.Context, n *network) (func(), string, error) {
+						src, e := n.source(ctx, entry.Address)
+						return nil, fmt.Sprintf("%s · %d 个 MOD", src.Name, len(src.Mods)), e
+					})
+				})
+			})
+		})
+	}
+}
+func (a *desktop) logs() {
+	filter := ui.NewSignal("全部")
+	row(func() {
+		ui.Select(filter, []string{"全部", "成功", "提示", "失败"})
+		ui.Spacer()
+		a.button("打开日志目录", func() { mygo.Shell.OpenPath(dataDir) })
+	})
+	ui.Dynamic(func() {
+		events := a.activity.Get()
+		level := filter.Get()
+		count := 0
+		for _, v := range events {
+			if level != "全部" && v.Level != level {
+				continue
+			}
+			count++
+			ui.Column().Style(card).Children(func() {
+				row(func() {
+					ui.Text(v.Time).Style(muted)
+					ui.Text(v.Task).Style(strong)
+					ui.Spacer()
+					switch v.Level {
+					case "失败":
+						badge(v.Level, red, redTint)
+						a.button("复制错误", func() { mygo.Clipboard.WriteText(v.Message) })
+					case "成功":
+						badge(v.Level, green, greenTint)
+					default:
+						badge(v.Level, blue, blueTint)
+					}
+				})
+				ui.Text(v.Message).Style(muted)
+			})
+		}
+		if count == 0 {
+			ui.Text("本次运行暂无匹配记录").Style(muted)
+		}
+	})
+}
+func (a *desktop) measureCache() {
+	go func() {
+		var total int64
+		dir := filepath.Join(dataDir, "cache")
+		filepath.Walk(dir, func(_ string, f os.FileInfo, e error) error {
+			if e == nil && f.Mode().IsRegular() {
+				total += f.Size()
+			}
+			return nil
+		})
+		a.host.Post(func() { a.cacheSize.Set(byteSize(total)) })
+	}()
+}
+func (a *desktop) settingsPage() {
+	theme := ui.NewSignal(a.cfg.Theme)
+	check := ui.NewSignal(a.cfg.CheckUpdates)
+	ui.Column().Style(card).Children(func() {
+		row(func() {
+			ui.Text("外观").Style(strong)
+			ui.Spacer()
+			ui.Select(theme, []string{follow, "浅色", "深色"})
+		})
+		row(func() {
+			ui.Checkbox(check, "启动时检查管理器、DFL 和 MOD 更新")
+			ui.Spacer()
+			a.button("保存偏好", func() {
+				c := a.cfg
+				c.Theme = theme.Peek()
+				c.CheckUpdates = check.Peek()
+				if a.save(c) {
+					a.theme(c.Theme)
+					a.notify("偏好已保存")
+				}
+			})
+		})
+	})
+	ui.Row().Style(card).Children(func() {
+		ui.Text("下载缓存").Style(strong)
+		ui.Text(a.cacheSize).Style(muted)
+		ui.Spacer()
+		a.button("清除下载缓存", func() {
+			a.run("清除缓存", func(context.Context, *network) (func(), string, error) {
+				return a.measureCache, "缓存已清除", os.RemoveAll(filepath.Join(dataDir, "cache"))
+			})
+		})
+	})
+	ui.Column().Style(card).Children(func() {
+		row(func() {
+			ui.Image(logo).Style(s.Width(46), s.Height(46))
+			ui.Text("Defilade MOD Manager").Style(strong)
+			ui.Text(version).Style(muted)
+			ui.Spacer()
+			a.button("项目主页", func() { mygo.Shell.OpenExternal("https://github.com/" + project) })
+		})
+		if newer(a.update.Version, version) {
+			a.button("下载 "+a.update.Version, a.downloadUpdate)
+			ui.Text(a.update.Notes)
+		}
+	})
+}

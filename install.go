@@ -209,6 +209,16 @@ func (p *plan) drop(ids []string, configs bool) error {
 	return nil
 }
 func integrity(s state) error {
+	for _, f := range s.Files {
+		if f.Original != "" {
+			if _, e := verified(s.Root, f.Original); e != nil {
+				return e
+			}
+		}
+	}
+	return integrityWithoutBackup(s)
+}
+func integrityWithoutBackup(s state) error {
 	var bad []string
 	for name, f := range s.Files {
 		h, e := current(s.Root, name)
@@ -217,11 +227,6 @@ func integrity(s state) error {
 		}
 		if h != f.Hash && name != teamsConfig {
 			bad = append(bad, name)
-		}
-		if f.Original != "" {
-			if _, e = verified(s.Root, f.Original); e != nil {
-				return e
-			}
 		}
 	}
 	if len(bad) > 0 {
@@ -260,10 +265,8 @@ func (n *network) build(ctx context.Context, s state, action string, ids []strin
 		}
 		return p, p.drop(ids, configs && action == clean)
 	}
-	if !s.Migrated {
-		if _, e := os.Lstat(filepath.Join(s.Root, legacy)); !os.IsNotExist(e) {
-			return nil, errors.New("检测到旧整合包，请先接管")
-		}
+	if !s.Migrated && hasLegacy(s.Root) {
+		return nil, errors.New("检测到旧整合包，请先接管")
 	}
 	if d.API != 2 {
 		return nil, errors.New("DFL 清单不可用")

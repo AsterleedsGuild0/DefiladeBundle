@@ -19,6 +19,10 @@ try {
     if (!$app.WaitForExit(30000)) { $app.Kill(); Get-Content window.log; throw 'Window startup timed out' }
     if ($app.ExitCode -ne 0) { Get-Content window.log; throw "Window capture exit $($app.ExitCode)" }
     Add-Type -AssemblyName System.Drawing
+    $icon = [Drawing.Icon]::ExtractAssociatedIcon((Resolve-Path DefiladeModManager.exe).Path)
+    if (!$icon) { throw 'Missing executable icon' }
+    $icon.Dispose()
+    if (@(Get-ChildItem window*.png).Count -ne 7) { throw 'Missing UI captures' }
     $image = [Drawing.Bitmap]::new((Resolve-Path window.png).Path)
     try {
         $colors = [Collections.Generic.HashSet[int]]::new()
