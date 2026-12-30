@@ -243,6 +243,7 @@ func TestLoaderUpdateNotice(t *testing.T) {
 	for _, installed := range []int{0, 2, 3, 1} {
 		a.local.Revision = installed
 		a.invalidate()
+		tt.Frame()
 		if tt.HasText("DFL 可更新至 r2") != (installed == 1) {
 			t.Fatalf("wrong update notice for r%d", installed)
 		}
