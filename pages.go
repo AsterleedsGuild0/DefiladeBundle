@@ -462,7 +462,7 @@ func (a *desktop) settingsPage() {
 		})
 	})
 	ui.Row().Style(card).Children(func() {
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+		ui.Column().Style(s.Basis(0), s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
 			ui.Text("管理器数据").Style(strong)
 			ui.Text(dataDir).Style(muted, s.SingleLine(true)).Tooltip(dataDir)
 		})

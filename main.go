@@ -125,7 +125,7 @@ func (a *desktop) directory() {
 	ui.Column().Style(card).Children(func() {
 		row(func() {
 			tile("folder", blue, blueTint)
-			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+			ui.Column().Style(s.Basis(0), s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
 				title, path := "选择游戏目录", "请选择 Defilade.exe 所在文件夹"
 				if a.local.Root != "" {
 					title, path = "Defilade", a.local.Root
@@ -135,7 +135,8 @@ func (a *desktop) directory() {
 			})
 			if a.local.Root != "" {
 				if a.dfl.hasUpdate(a.local.Revision) {
-					ui.Button(fmt.Sprintf("DFL 可更新至 r%d", a.dfl.Revision)).Style(flat, s.TextColor(amber), s.Background(amberTint)).OnClick(func() { a.page.Set(pages[1]) })
+					label := fmt.Sprintf("DFL 可更新至 r%d", a.dfl.Revision)
+					ui.Button(label).Label(label).Style(flat, s.NoShrink(true), s.TextColor(amber), s.Background(amberTint)).OnClick(func() { a.page.Set(pages[1]) })
 				} else if a.local.Revision > 0 {
 					badge("DFL 已安装", green, greenTint)
 				} else if hasLegacy(a.local.Root) {
