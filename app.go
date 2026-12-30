@@ -1,0 +1,308 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+type desktop struct {
+	win                                    *mygo.Window
+	host                                   *ui.Context
+	cfg                                    settings
+	local                                  state
+	items                                  map[string]item
+	dfl                                    loader
+	update                                 candidate
+	games                                  []string
+	page, status, query, filter, game, log *ui.Signal[string]
+	busy, configs                          *ui.Signal[bool]
+	progress                               *ui.Signal[float64]
+	revision                               *ui.Signal[int]
+	picks                                  map[string]*ui.Signal[bool]
+	cancel                                 context.CancelFunc
+}
+
+func defaultSettings() settings { return settings{Mode: system, Strategy: first} }
+func newDesktop(c settings) *desktop {
+	d, _ := parseLoader(baseline)
+	a := &desktop{cfg: c, dfl: d, items: map[string]item{}, local: empty(""), picks: map[string]*ui.Signal[bool]{}, page: ui.NewSignal(pages[0]), status: ui.NewSignal("就绪"), game: ui.NewSignal(c.Game), query: ui.NewSignal(""), filter: ui.NewSignal("全部"), log: ui.NewSignal(""), busy: ui.NewSignal(false), configs: ui.NewSignal(false), revision: ui.NewSignal(0), progress: ui.NewSignal(-1.0)}
+	for _, m := range official {
+		a.items[m.ID] = item{Mod: m, Origin: "官方"}
+	}
+	return a
+}
+func (a *desktop) invalidate() {
+	a.picks = map[string]*ui.Signal[bool]{}
+	a.revision.Set(a.revision.Peek() + 1)
+}
+func configFile() string { return filepath.Join(dataDir, "settings.json") }
+func (a *desktop) save(c settings) bool {
+	if e := saveJSON(configFile(), c); e != nil {
+		a.status.Set(e.Error())
+		return false
+	}
+	a.cfg = c
+	return true
+}
+func (a *desktop) notify(msg string) {
+	if msg == "" {
+		return
+	}
+	a.status.Set(msg)
+	line := time.Now().Format("15:04:05") + "  " + msg + "\n"
+	text := []rune(line + a.log.Peek())
+	a.log.Set(string(text[:min(len(text), 8000)]))
+}
+
+var privateURL = regexp.MustCompile(`(?i)https?://\S+`)
+
+func logEvent(msg string) {
+	msg = privateURL.ReplaceAllString(msg, "[URL]")
+	for _, s := range []string{os.Getenv("USERPROFILE"), os.Getenv("USERNAME")} {
+		if s != "" {
+			msg = strings.ReplaceAll(msg, s, "[用户]")
+		}
+	}
+	if os.MkdirAll(dataDir, 0700) != nil {
+		return
+	}
+	p := filepath.Join(dataDir, "manager.log")
+	if st, e := os.Stat(p); e == nil && st.Size() > 1<<20 {
+		os.Rename(p, p+".old")
+	}
+	f, e := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if e == nil {
+		fmt.Fprintln(f, time.Now().Format(time.RFC3339), msg)
+		f.Close()
+	}
+}
+func (a *desktop) confirm(title, detail string) bool {
+	r, e := mygo.Dialog.Message(mygo.MessageOptions{Parent: a.win, Type: mygo.MessageWarning, Message: title, Detail: detail, Buttons: []string{"取消", "确认"}, CancelButton: 0, DefaultButton: 0})
+	return e == nil && r.Button == 1
+}
+
+type job func(context.Context, *network) (func(), string, error)
+
+func (a *desktop) run(label string, fn job) {
+	if a.busy.Peek() {
+		return
+	}
+	a.busy.Set(true)
+	a.progress.Set(-1)
+	a.status.Set(label)
+	ctx, cancel := context.WithCancel(context.Background())
+	a.cancel = cancel
+	cfg := a.cfg
+	go func() {
+		defer cancel()
+		n, e := connect(cfg, func(s string, f float64) { a.host.Post(func() { a.status.Set(s); a.progress.Set(f) }) })
+		var apply func()
+		msg := ""
+		if e == nil {
+			apply, msg, e = fn(ctx, n)
+			n.client.CloseIdleConnections()
+		}
+		if e != nil {
+			msg = label + "：" + e.Error()
+		}
+		if errors.Is(e, context.Canceled) {
+			msg = "已取消"
+		}
+		if msg != "" {
+			logEvent(msg)
+		}
+		a.host.Post(func() {
+			a.busy.Set(false)
+			a.notify(msg)
+			if apply != nil {
+				apply()
+			}
+		})
+	}()
+}
+func (a *desktop) selectGame(root string) {
+	p, e := gamePath(root)
+	if e != nil {
+		a.notify(e.Error())
+		return
+	}
+	s, e := readState(p)
+	if e != nil {
+		a.notify(e.Error())
+		return
+	}
+	cfg := a.cfg
+	cfg.Game = p
+	if !a.save(cfg) {
+		return
+	}
+	a.local = s
+	a.game.Set(p)
+	a.invalidate()
+	a.notify("已选择 " + p)
+	if pending(p) {
+		a.notify("上次操作中断，请打开备份与清理恢复")
+	}
+}
+func (a *desktop) scan(start bool) {
+	a.run("检测游戏目录", func(ctx context.Context, n *network) (func(), string, error) {
+		games := detect()
+		return func() {
+			a.games = games
+			a.invalidate()
+			switch {
+			case start && a.cfg.Game != "":
+				a.selectGame(a.cfg.Game)
+			case len(games) == 1:
+				a.selectGame(games[0])
+			case len(games) == 0:
+				a.notify("未检测到游戏，请选择 Defilade.exe 所在目录")
+			default:
+				a.notify("找到多个安装，请选择游戏目录")
+			}
+			if start {
+				a.refresh()
+			}
+		}, "", nil
+	})
+}
+func (a *desktop) refresh() {
+	a.run("正在检查更新", func(ctx context.Context, n *network) (func(), string, error) {
+		rows := map[string]item{}
+		var issues []string
+		for _, m := range official {
+			rows[m.ID] = item{Mod: m, Origin: "官方"}
+		}
+		for _, address := range n.cfg.Sources {
+			if address.Disabled {
+				continue
+			}
+			s, e := n.source(ctx, address.Address)
+			if e != nil {
+				issues = append(issues, e.Error())
+				continue
+			}
+			for _, m := range s.Mods {
+				if old, exists := rows[m.ID]; exists {
+					old.Err = "多个源同 ID，请停用冲突源"
+					rows[m.ID] = old
+					continue
+				}
+				rows[m.ID] = item{Mod: m, Origin: s.Name}
+			}
+		}
+		d, e := n.loader(ctx)
+		if e != nil {
+			issues = append(issues, e.Error())
+		}
+		update, e := n.latest(ctx, managerMod)
+		if e != nil {
+			issues = append(issues, "管理器："+e.Error())
+			update = candidate{}
+		}
+		for id, it := range rows {
+			if ctx.Err() != nil {
+				return nil, "", ctx.Err()
+			}
+			if it.Err != "" {
+				continue
+			}
+			n.progress("检查 "+it.Mod.Name, -1)
+			it.Latest, e = n.latest(ctx, it.Mod)
+			if e != nil {
+				it.Err = e.Error()
+				issues = append(issues, it.Mod.Name+"："+it.Err)
+			}
+			rows[id] = it
+		}
+		msg := "检查完成 · " + time.Now().Format("15:04")
+		if len(issues) > 0 {
+			msg += " · " + strings.Join(issues, "；")
+		}
+		if newer(update.Version, version) {
+			msg = "管理器可更新至 " + update.Version + " · " + msg
+		}
+		return func() { a.items = rows; a.dfl = d; a.update = update; a.invalidate() }, msg, nil
+	})
+}
+func (a *desktop) action(action string, ids ...string) {
+	s, d, rows, configs := a.local, a.dfl, a.items, a.configs.Peek()
+	if s.Root == "" || s.Root != a.game.Peek() {
+		a.notify("请先应用正确的游戏目录")
+		return
+	}
+	a.run(action, func(ctx context.Context, n *network) (func(), string, error) {
+		reload := func() {
+			next, e := readState(s.Root)
+			if e != nil {
+				a.local = empty("")
+				a.notify(e.Error())
+			} else {
+				a.local = next
+			}
+			a.invalidate()
+		}
+		switch action {
+		case "完整性检查":
+			return nil, "受管文件及原件校验通过", integrity(s)
+		case "恢复事务":
+			e := recoverPlan(s.Root)
+			return reload, "事务已恢复", e
+		}
+		p, e := n.build(ctx, s, action, ids, rows, d, configs)
+		if e != nil {
+			return nil, "", e
+		}
+		if len(p.changes) == 0 && action != migrate && maps.Equal(p.next.Files, s.Files) && maps.Equal(p.next.Components, s.Components) {
+			return nil, "无需变更", nil
+		}
+		title := action + " · 确认文件变更"
+		if s.Revision == 0 && p.next.Revision != 0 && action != migrate {
+			title += "（含 DFL）"
+		}
+		if action == uninstall && slices.Contains(ids, coreID) {
+			title += "（含全部受管插件）"
+		}
+		if ctx.Err() != nil || !a.confirm(title, p.preview()) {
+			return nil, "已取消", nil
+		}
+		if e = p.commit(ctx, n.progress); e != nil {
+			return reload, "", e
+		}
+		msg := action + "完成"
+		if len(p.kept) > 0 {
+			msg += " · 保留项：" + strings.Join(p.kept, "、")
+		}
+		return reload, msg, nil
+	})
+}
+func (a *desktop) downloadUpdate() {
+	u := a.update
+	a.run("下载管理器", func(ctx context.Context, n *network) (func(), string, error) {
+		p, e := n.update(ctx, u)
+		if e != nil {
+			return nil, "", e
+		}
+		mygo.Shell.ShowItemInFolder(p)
+		return nil, "下载校验通过，请退出后解压替换", nil
+	})
+}
+func (a *desktop) pickDir() {
+	a.run("选择目录", func(ctx context.Context, n *network) (func(), string, error) {
+		p, e := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Directory: true, Title: "选择 Defilade.exe 所在目录"})
+		if e != nil || len(p) == 0 {
+			return nil, "已取消", e
+		}
+		return func() { a.selectGame(p[0]) }, "", nil
+	})
+}

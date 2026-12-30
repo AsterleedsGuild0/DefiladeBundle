@@ -1,0 +1,427 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"golang.org/x/sys/windows"
+	"maps"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+const store = ".DefiladeManager/"
+const stateFile = store + "state.json"
+const journalFile = store + "pending.json"
+const blobs = store + "backups/"
+const coreID = "dfl"
+
+type component struct{ Name, Source, Version string }
+type owned struct{ ID, Hash, Original string }
+type state struct {
+	Root       string
+	Generation uint64
+	Revision   int
+	Components map[string]component
+	Files      map[string]owned
+	Dirs       map[string]bool
+	Migrated   bool
+}
+type change struct{ Path, ID, Before, After string }
+type journal struct {
+	Root       string
+	Generation uint64
+	Changes    []change
+	Created    []string
+}
+type plan struct {
+	old, next state
+	changes   map[string]change
+	payload   map[string][]byte
+	originals map[string][]byte
+	kept      []string
+}
+
+func empty(root string) state {
+	return state{Root: root, Components: map[string]component{}, Files: map[string]owned{}, Dirs: map[string]bool{}}
+}
+func allowed(id, p string) bool {
+	if !safePath(p) {
+		return false
+	}
+	if id == coreID {
+		switch p {
+		case dll, backupDLL, marker, "dfl/core.gd", "dfl/game_version.gd", "dfl/games.json", "dfl/lobby.gd", "dfl/matching.gd", "dfl/notice.gd", "dfl/RELEASE":
+			return true
+		}
+		return false
+	}
+	return validID(id) && (strings.HasPrefix(p, "dfl/plugins/"+id+"/") || p == teamsConfig && id == "dynamic_teams" || p == report && id == "battle_reports")
+}
+func managedDir(d string) bool {
+	if d == "dfl" || d == "dfl/plugins" {
+		return true
+	}
+	s := strings.Split(d, "/")
+	return safePath(d) && len(s) >= 3 && s[0] == "dfl" && s[1] == "plugins" && validID(s[2])
+}
+func readState(root string) (state, error) {
+	p, e := checked(root, stateFile)
+	if e != nil {
+		return state{}, e
+	}
+	var s state
+	e = loadJSON(p, &s)
+	if os.IsNotExist(e) {
+		return empty(root), nil
+	}
+	if e != nil {
+		return state{}, e
+	}
+	if !strings.EqualFold(root, s.Root) || s.Components == nil || s.Files == nil || s.Dirs == nil || s.Generation == 0 {
+		return state{}, errors.New("安装记录损坏或目录已变更")
+	}
+	for name, f := range s.Files {
+		if !allowed(f.ID, name) || !validHash(f.Hash) || f.Original != "" && !validHash(f.Original) {
+			return state{}, fmt.Errorf("文件记录无效：%s", name)
+		}
+	}
+	for d := range s.Dirs {
+		if !managedDir(d) {
+			return state{}, errors.New("目录记录无效")
+		}
+	}
+	if s.Revision > 0 && (s.Files[dll].Original == "" || s.Files[dll].Original != s.Files[backupDLL].Hash) {
+		return state{}, errors.New("原版 DLL 记录不一致")
+	}
+	return s, nil
+}
+func newPlan(s state) *plan {
+	n := s
+	n.Generation++
+	n.Components = maps.Clone(s.Components)
+	n.Files = maps.Clone(s.Files)
+	n.Dirs = maps.Clone(s.Dirs)
+	return &plan{old: s, next: n, changes: map[string]change{}, payload: map[string][]byte{}, originals: map[string][]byte{}}
+}
+func (p *plan) preview() string {
+	var lines []string
+	for _, c := range p.changes {
+		action := "替换"
+		if c.Before == "" {
+			action = "新增"
+		} else if c.After == "" {
+			action = "移除"
+		} else if c.After == p.old.Files[c.Path].Original {
+			action = "恢复"
+		}
+		lines = append(lines, action+"  "+c.Path)
+	}
+	slices.Sort(lines)
+	for _, q := range p.kept {
+		lines = append(lines, "保留  "+q)
+	}
+	return p.next.Root + "\n" + strings.Join(lines, "\n")
+}
+func blob(root, h string) (string, error) {
+	if !validHash(h) {
+		return "", errors.New("备份摘要无效")
+	}
+	return checked(root, blobs+h)
+}
+func verified(root, h string) (string, error) {
+	f, e := blob(root, h)
+	if e != nil {
+		return "", e
+	}
+	if got, e := hashFile(f); e != nil || got != h {
+		return "", fmt.Errorf("备份缺失或校验失败：%.12s", h)
+	}
+	return f, nil
+}
+func (p *plan) prepare() (journal, error) {
+	root := p.old.Root
+	j := journal{Root: root, Generation: p.next.Generation}
+	var needed uint64
+	for _, c := range p.changes {
+		got, e := current(root, c.Path)
+		if e != nil {
+			return j, e
+		}
+		if got != c.Before {
+			return j, fmt.Errorf("预览后文件已改变：%s", c.Path)
+		}
+		if c.Before != "" {
+			st, e := os.Stat(filepath.Join(root, c.Path))
+			if e != nil {
+				return j, e
+			}
+			needed += uint64(st.Size())
+		}
+		needed += uint64(len(p.payload[c.Path]))
+		j.Changes = append(j.Changes, c)
+		if c.After == "" {
+			continue
+		}
+		for d := path.Dir(c.Path); d != "."; d = path.Dir(d) {
+			if !managedDir(d) {
+				return j, errors.New("目录越界")
+			}
+			_, e := os.Stat(filepath.Join(root, d))
+			if os.IsNotExist(e) {
+				if !slices.Contains(j.Created, d) {
+					j.Created = append(j.Created, d)
+				}
+				p.next.Dirs[d] = true
+			} else if e != nil {
+				return j, e
+			}
+		}
+	}
+	for _, b := range p.originals {
+		needed += uint64(len(b))
+	}
+	var free uint64
+	ptr, _ := windows.UTF16PtrFromString(root)
+	if e := windows.GetDiskFreeSpaceEx(ptr, &free, nil, nil); e != nil {
+		return j, e
+	}
+	if free < needed+1<<20 {
+		return j, errors.New("游戏磁盘空间不足")
+	}
+	slices.SortFunc(j.Changes, func(a, b change) int {
+		if a.Path == b.Path {
+			return 0
+		}
+		if a.Path == dll || b.Path == dll {
+			if (a.Path == dll) == (p.next.Revision == 0) {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.Path, b.Path)
+	})
+	for h, b := range p.originals {
+		dst, e := blob(root, h)
+		if e != nil {
+			return j, e
+		}
+		if digest(b) != h {
+			return j, errors.New("迁移备份无效")
+		}
+		if e = atomicWrite(dst, bytes.NewReader(b)); e != nil {
+			return j, e
+		}
+	}
+	for _, c := range j.Changes {
+		if c.Before == "" {
+			continue
+		}
+		dst, e := blob(root, c.Before)
+		if e != nil {
+			return j, e
+		}
+		if e = copyAtomic(filepath.Join(root, c.Path), dst); e != nil {
+			return j, e
+		}
+		if _, e = verified(root, c.Before); e != nil {
+			return j, e
+		}
+	}
+	for _, file := range p.next.Files {
+		if file.Original != "" {
+			if _, e := verified(root, file.Original); e != nil {
+				return j, e
+			}
+		}
+	}
+	return j, nil
+}
+func replace(root string, c change, data []byte) error {
+	if !allowed(c.ID, c.Path) {
+		return errors.New("非法事务路径")
+	}
+	got, e := current(root, c.Path)
+	if e != nil {
+		return e
+	}
+	if got == c.After {
+		return nil
+	}
+	if got != c.Before {
+		return fmt.Errorf("外部修改冲突：%s", c.Path)
+	}
+	dst := filepath.Join(root, c.Path)
+	switch {
+	case c.After == "":
+		e = os.Remove(dst)
+	case digest(data) == c.After:
+		e = atomicWrite(dst, bytes.NewReader(data))
+	default:
+		var src string
+		src, e = verified(root, c.After)
+		if e == nil {
+			e = copyAtomic(src, dst)
+		}
+	}
+	if e != nil {
+		return e
+	}
+	if got, e = current(root, c.Path); e != nil || got != c.After {
+		return fmt.Errorf("写入校验失败：%s", c.Path)
+	}
+	return nil
+}
+func finish(root string, j journal, s state) error {
+	if j.Root != root || j.Generation == 0 || j.Generation != s.Generation && j.Generation != s.Generation+1 {
+		return errors.New("事务与安装记录不匹配")
+	}
+	dirs := j.Created
+	if s.Generation != j.Generation {
+		for _, c := range slices.Backward(j.Changes) {
+			c.Before, c.After = c.After, c.Before
+			if e := replace(root, c, nil); e != nil {
+				return fmt.Errorf("回滚暂停：%w", e)
+			}
+		}
+	} else {
+		dirs = slices.Collect(maps.Keys(s.Dirs))
+	}
+	slices.Sort(dirs)
+	for _, d := range slices.Backward(dirs) {
+		if !managedDir(d) {
+			return errors.New("目录记录异常")
+		}
+		dir, e := checked(root, d)
+		if e != nil {
+			return e
+		}
+		items, e := os.ReadDir(dir)
+		if e == nil && len(items) == 0 {
+			e = os.Remove(dir)
+		}
+		if e != nil && !os.IsNotExist(e) {
+			return e
+		}
+	}
+	if e := os.Remove(filepath.Join(root, journalFile)); e != nil {
+		return e
+	}
+	return collect(s)
+}
+func collect(s state) error {
+	dir, e := checked(s.Root, strings.TrimSuffix(blobs, "/"))
+	if e != nil {
+		return e
+	}
+	entries, e := os.ReadDir(dir)
+	if e != nil && !os.IsNotExist(e) {
+		return e
+	}
+	keep := map[string]bool{}
+	for _, f := range s.Files {
+		keep[f.Original] = true
+	}
+	for _, entry := range entries {
+		h := entry.Name()
+		if validHash(h) && !keep[h] {
+			if f, e := verified(s.Root, h); e == nil {
+				if e = os.Remove(f); e != nil {
+					return e
+				}
+			}
+		}
+	}
+	if len(s.Files) == 0 && len(s.Components) == 0 {
+		if e := os.Remove(filepath.Join(s.Root, stateFile)); e != nil && !os.IsNotExist(e) {
+			return e
+		}
+		os.Remove(dir)
+		os.Remove(filepath.Join(s.Root, store))
+	}
+	return nil
+}
+func withLock(root string, fn func() error) error {
+	key, _ := windows.UTF16PtrFromString(`Local\DefiladeManager-` + digest([]byte(strings.ToLower(root))))
+	h, e := windows.CreateMutex(nil, false, key)
+	if h != 0 {
+		defer windows.CloseHandle(h)
+	}
+	if e != nil {
+		return fmt.Errorf("目录写锁：%w", e)
+	}
+	if e = gameClosed(root); e != nil {
+		return e
+	}
+	return fn()
+}
+func pending(root string) bool {
+	_, e := os.Lstat(filepath.Join(root, journalFile))
+	return !os.IsNotExist(e)
+}
+func recoverPlan(root string) error {
+	return withLock(root, func() error {
+		s, e := readState(root)
+		if e != nil {
+			return e
+		}
+		f, e := checked(root, journalFile)
+		if e != nil {
+			return e
+		}
+		var j journal
+		if e = loadJSON(f, &j); e != nil {
+			return e
+		}
+		return finish(root, j, s)
+	})
+}
+func (p *plan) commit(ctx context.Context, progress func(string, float64)) error {
+	root := p.old.Root
+	return withLock(root, func() error {
+		if _, e := gamePath(root); e != nil {
+			return e
+		}
+		s, e := readState(root)
+		if e != nil {
+			return e
+		}
+		if s.Generation != p.old.Generation || pending(root) {
+			return errors.New("目录状态已变更，请先恢复或刷新")
+		}
+		file, e := checked(root, journalFile)
+		if e != nil {
+			return e
+		}
+		j, e := p.prepare()
+		if e != nil {
+			return e
+		}
+		if e = saveJSON(file, j); e != nil {
+			return e
+		}
+		for i, c := range j.Changes {
+			progress(c.Path, float64(i)/float64(len(j.Changes)))
+			if e = ctx.Err(); e != nil {
+				break
+			}
+			if e = replace(root, c, p.payload[c.Path]); e != nil {
+				break
+			}
+		}
+		if e == nil {
+			e = ctx.Err()
+		}
+		if e == nil {
+			e = saveJSON(filepath.Join(root, stateFile), p.next)
+		}
+		if e != nil {
+			return errors.Join(e, finish(root, j, s))
+		}
+		return finish(root, j, p.next)
+	})
+}

@@ -1,0 +1,237 @@
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"github.com/egoist/mygo/ui"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func must(t *testing.T, e error) {
+	t.Helper()
+	if e != nil {
+		t.Fatal(e)
+	}
+}
+func writeFile(t *testing.T, root, name, value string) {
+	t.Helper()
+	must(t, atomicWrite(filepath.Join(root, name), strings.NewReader(value)))
+}
+func expect(t *testing.T, root, name, value string) {
+	t.Helper()
+	b, e := os.ReadFile(filepath.Join(root, name))
+	must(t, e)
+	if string(b) != value {
+		t.Fatalf("%s: %q", name, b)
+	}
+}
+func fixture(t *testing.T) (string, *plan) {
+	t.Helper()
+	root := t.TempDir()
+	writeFile(t, root, "Defilade.exe", "game")
+	writeFile(t, root, dll, "original")
+	p := newPlan(empty(root))
+	d := loader{Revision: 1, API: 2, Originals: []string{digest([]byte("original"))}, Files: map[string]string{dll: digest([]byte("loader"))}}
+	must(t, p.loader(d, map[string][]byte{dll: []byte("loader"), marker: {}, "dfl/core.gd": []byte("core")}, false))
+	return root, p
+}
+func applyPlan(t *testing.T, p *plan) state {
+	t.Helper()
+	must(t, p.commit(t.Context(), func(q string, _ float64) { t.Log(q) }))
+	s, e := readState(p.old.Root)
+	must(t, e)
+	return s
+}
+func TestSteam(t *testing.T) {
+	a, b := t.TempDir(), t.TempDir()
+	writeFile(t, a, "steamapps/libraryfolders.vdf", fmt.Sprintf(`"path" %q`, b))
+	writeFile(t, b, "steamapps/appmanifest_5246700.acf", `"installdir" "游戏"`)
+	root := filepath.Join(b, "steamapps/common/游戏")
+	writeFile(t, root, "Defilade.exe", "exe")
+	writeFile(t, root, dll, "dll")
+	if !slices.Equal(steamGames(a, b), []string{root}) {
+		t.Fatal("library or deduplication failed")
+	}
+	if _, e := gamePath(a); e == nil {
+		t.Fatal("accepted non-game folder")
+	}
+}
+func TestRoundTrip(t *testing.T) {
+	root, p := fixture(t)
+	for _, q := range []string{"version.dll", "BepInEx/plugins/other.dll", "report.zip", report} {
+		writeFile(t, root, q, "prior")
+	}
+	for _, m := range official {
+		files := map[string][]byte{"dfl/plugins/" + m.ID + "/main.gd": []byte(m.ID)}
+		if m.ID == "dynamic_teams" {
+			files[teamsConfig] = []byte("setting")
+		}
+		if m.ID == "battle_reports" {
+			files[report] = []byte("html")
+		}
+		must(t, p.put(m.ID, component{m.Name, "官方", "v1.0.0"}, files, false))
+	}
+	s := applyPlan(t, p)
+	expect(t, root, marker, "")
+	expect(t, root, backupDLL, "original")
+	must(t, integrity(s))
+	writeFile(t, root, teamsConfig, "custom")
+	q := newPlan(s)
+	must(t, q.drop([]string{"dynamic_teams", "battle_reports"}, false))
+	s = applyPlan(t, q)
+	expect(t, root, "dfl/plugins/defilade_optimizer/main.gd", "defilade_optimizer")
+	expect(t, root, teamsConfig, "custom")
+	expect(t, root, report, "prior")
+	expect(t, root, dll, "loader")
+	writeFile(t, root, "dfl/plugins/external/main.gd", "outside")
+	n := network{}
+	if _, e := n.build(t.Context(), s, clean, nil, nil, loader{}, true); e == nil {
+		t.Fatal("unknown plugin was ignored")
+	}
+	expect(t, root, "dfl/plugins/external/main.gd", "outside")
+	must(t, os.RemoveAll(filepath.Join(root, "dfl/plugins/external")))
+	c, e := n.build(t.Context(), s, clean, nil, nil, loader{}, true)
+	must(t, e)
+	applyPlan(t, c)
+	expect(t, root, dll, "original")
+	for _, q := range []string{"version.dll", "BepInEx/plugins/other.dll", "report.zip", report} {
+		expect(t, root, q, "prior")
+	}
+	for _, q := range []string{"dfl", store, backupDLL} {
+		if _, e = os.Stat(filepath.Join(root, q)); !os.IsNotExist(e) {
+			t.Fatalf("left %s", q)
+		}
+	}
+}
+func TestCancelAndRecover(t *testing.T) {
+	root, p := fixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	e := p.commit(ctx, func(_ string, f float64) {
+		if f > 0 {
+			cancel()
+		}
+	})
+	if !errors.Is(e, context.Canceled) {
+		t.Fatal(e)
+	}
+	expect(t, root, dll, "original")
+	if pending(root) {
+		t.Fatal("journal not removed")
+	}
+	j, e := p.prepare()
+	must(t, e)
+	must(t, saveJSON(filepath.Join(root, journalFile), j))
+	for _, c := range j.Changes {
+		must(t, replace(root, c, p.payload[c.Path]))
+	}
+	must(t, recoverPlan(root))
+	expect(t, root, dll, "original")
+	if _, e = os.Stat(filepath.Join(root, backupDLL)); !os.IsNotExist(e) {
+		t.Fatal("unexpected backup")
+	}
+}
+func TestProtectChangedLoader(t *testing.T) {
+	root, p := fixture(t)
+	s := applyPlan(t, p)
+	writeFile(t, root, dll, "steam")
+	if newPlan(s).drop([]string{coreID}, true) == nil {
+		t.Fatal("accepted unknown dll")
+	}
+	expect(t, root, dll, "steam")
+	writeFile(t, root, dll, "loader")
+	writeFile(t, root, blobs+s.Files[dll].Original, "bad")
+	if newPlan(s).drop([]string{coreID}, true) == nil {
+		t.Fatal("accepted corrupt backup")
+	}
+	expect(t, root, dll, "loader")
+}
+func TestArchiveAndVersion(t *testing.T) {
+	_, e := parseLoader(baseline)
+	must(t, e)
+	for _, bad := range []string{"../evil", "C:/escape", "x/CON", "x/../y", "x/a:stream", `x\y`, "x/file.", "dfl/./file"} {
+		if safePath(bad) {
+			t.Error(bad)
+		}
+	}
+	for _, bad := range []string{"v1.0", "v1.0.0-test", "v1.0.0", "vx.2.3"} {
+		if newer(bad, "v1.0.0") {
+			t.Error(bad)
+		}
+	}
+	m := official[1]
+	prefix := "dfl/plugins/" + m.ID + "/"
+	for _, extra := range []string{"version.dll", "../escape", prefix + "MAIN.gd"} {
+		var b bytes.Buffer
+		w := zip.NewWriter(&b)
+		for name, content := range map[string]string{prefix + "main.gd": "script", prefix + "plugin.json": `{"id":"defilade_optimizer","api":2,"version":"1.0.0"}`, extra: "extra"} {
+			f, e := w.Create(name)
+			must(t, e)
+			_, e = f.Write([]byte(content))
+			must(t, e)
+		}
+		must(t, w.Close())
+		p := filepath.Join(t.TempDir(), "x.zip")
+		must(t, os.WriteFile(p, b.Bytes(), 0600))
+		files, e := extract(p, m, "v1.0.0")
+		if extra == "version.dll" {
+			must(t, e)
+			if len(files) != 2 {
+				t.Fatal(files)
+			}
+			if _, e = extract(p, m, "v2.0.0"); e == nil {
+				t.Fatal("accepted mismatched version")
+			}
+		} else if e == nil {
+			t.Fatal(extra)
+		}
+	}
+}
+func TestDownloadIntegrity(t *testing.T) {
+	orig := dataDir
+	dataDir = t.TempDir()
+	defer func() { dataDir = orig }()
+	data := "mod"
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "mod") }))
+	defer server.Close()
+	n := network{client: server.Client(), blocked: map[string]bool{}, progress: func(s string, f float64) { t.Log(s, f) }}
+	a := candidate{URL: server.URL, Size: 3, Hash: digest([]byte("bad"))}
+	if _, e := n.download(t.Context(), a, "release"); !errors.Is(e, badHash) {
+		t.Fatal(e)
+	}
+	a.Hash = digest([]byte(data))
+	p, e := n.download(t.Context(), a, "release")
+	must(t, e)
+	expect(t, filepath.Dir(p), filepath.Base(p), data)
+	n.cfg = settings{Strategy: mirrorsFirst, Mirrors: []endpoint{{Address: "https://mirror.example/{url}", Kind: "release"}}}
+	if n.routes("https://github.com/o/r", "release")[0].Address != "https://mirror.example/{url}" || len(n.routes("https://other.example/o/r", "release")) != 1 {
+		t.Fatal("mirror routing")
+	}
+}
+func TestNativeSelection(t *testing.T) {
+	a := newDesktop(defaultSettings())
+	tt := ui.NewTester(a.view, 1060, 720)
+	must(t, tt.Click("多人扩容"))
+	if !tt.HasText("已选 1 / 3") {
+		t.Fatal("wrong selection")
+	}
+	must(t, tt.Click("全选可见项"))
+	if !tt.HasText("已选 3 / 3") {
+		t.Fatal("select all")
+	}
+	for _, page := range pages[1:] {
+		must(t, tt.Click(page))
+		if a.page.Peek() != page {
+			t.Fatal(page)
+		}
+	}
+}

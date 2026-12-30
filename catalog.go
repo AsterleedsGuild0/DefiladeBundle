@@ -1,0 +1,342 @@
+package main
+
+import (
+	"archive/zip"
+	"context"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"golang.org/x/mod/semver"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+)
+
+const project = "AsterleedsGuild0/DefiladeBundle"
+const manager = "DefiladeModManager"
+const loaderRepo = "Tr-st-n/T-Defilade-Mods"
+const dll = "libgodotsteam.windows.template_release.x86_64.dll"
+const backupDLL = "libgodotsteam.beforedfl.dll"
+const marker = "dfl/ANY_VERSION"
+const teamsConfig = "dfl/dynamic_teams.json"
+const report = "BattleReports.html"
+const limit = 64 << 20
+
+var version = "v2.0.0-dev"
+
+//go:embed dfl.json
+var baseline []byte
+
+type loader struct {
+	Revision, API int
+	Commit        string
+	Originals     []string
+	Files         map[string]string
+}
+type mod struct {
+	ID, Name, Provider, Repo, Archive, URL, Version, SHA256 string
+	Size                                                    int64
+	AllowPrerelease                                         bool
+	DFLApi                                                  int
+	Source                                                  string `json:"-"`
+}
+type source struct {
+	Name          string
+	SchemaVersion int
+	Mods          []mod
+}
+type artifact struct {
+	Name   string
+	URL    string `json:"browser_download_url"`
+	Size   int64
+	Digest string
+}
+type release struct {
+	Tag               string `json:"tag_name"`
+	Draft, Prerelease bool
+	Assets            []artifact
+	Body              string
+}
+type candidate struct {
+	Version, Name, URL, Hash, Sums, Notes string
+	Size                                  int64
+}
+
+var official = []mod{
+	{ID: "dynamic_teams", Name: "多人扩容", Repo: "AsterleedsGuild0/DefiladeMutiPlayer", Archive: "DefiladeMultiPlayer-{tag}.zip", Provider: "github", Source: "官方", AllowPrerelease: true, DFLApi: 2},
+	{ID: "defilade_optimizer", Name: "性能优化", Repo: "AsterleedsGuild0/DefiladeOptimizer", Archive: "DefiladeOptimizer-{tag}.zip", Provider: "github", Source: "官方", AllowPrerelease: true, DFLApi: 2},
+	{ID: "battle_reports", Name: "战报分析", Repo: "AsterleedsGuild0/Defilade-AAR", Archive: "BattleReports-{tag}.zip", Provider: "github", Source: "官方", AllowPrerelease: true, DFLApi: 2},
+}
+var managerMod = mod{Repo: project, Archive: manager + "-{tag}-windows-amd64.zip"}
+var tagPattern = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$`)
+var idPattern = regexp.MustCompile(`^[a-z0-9_-]{1,80}$`)
+var repoPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+/[a-zA-Z0-9_][a-zA-Z0-9_.-]*$`)
+var archivePattern = regexp.MustCompile(`^[a-zA-Z0-9_.-]*\{tag\}[a-zA-Z0-9_.-]*\.zip$`)
+
+func validID(id string) bool  { return idPattern.MatchString(id) && filepath.IsLocal(id) && id != "dfl" }
+func validTag(v string) bool  { return tagPattern.MatchString(v) && semver.IsValid(v) }
+func digest(b []byte) string  { return fmt.Sprintf("%x", sha256.Sum256(b)) }
+func validHash(s string) bool { _, e := hex.DecodeString(s); return len(s) == 64 && e == nil }
+func hashFile(p string) (string, error) {
+	f, e := os.Open(p)
+	if e != nil {
+		return "", e
+	}
+	defer f.Close()
+	h := sha256.New()
+	_, e = io.Copy(h, f)
+	return hex.EncodeToString(h.Sum(nil)), e
+}
+func parseLoader(b []byte) (loader, error) {
+	var d, base loader
+	if json.Unmarshal(b, &d) != nil || json.Unmarshal(baseline, &base) != nil || d.Revision < base.Revision || d.API != 2 || !regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(d.Commit) || len(d.Originals) == 0 || len(d.Files) != len(base.Files) {
+		return loader{}, errors.New("不兼容的 DFL 清单")
+	}
+	for path := range base.Files {
+		if !validHash(d.Files[path]) {
+			return loader{}, fmt.Errorf("无效 DFL 文件：%s", path)
+		}
+		d.Files[path] = strings.ToLower(d.Files[path])
+	}
+	for i, h := range d.Originals {
+		if !validHash(h) {
+			return loader{}, errors.New("原版摘要无效")
+		}
+		d.Originals[i] = strings.ToLower(h)
+	}
+	return d, nil
+}
+func (n *network) loader(ctx context.Context) (loader, error) {
+	b, e := n.metadata(ctx, "https://raw.githubusercontent.com/"+project+"/main/dfl.json")
+	if e != nil {
+		d, _ := parseLoader(baseline)
+		return d, fmt.Errorf("使用内置 DFL 清单：%w", e)
+	}
+	return parseLoader(b)
+}
+func (n *network) source(ctx context.Context, addr string) (source, error) {
+	var s source
+	var b []byte
+	var e error
+	if filepath.IsAbs(addr) {
+		f, err := os.Open(addr)
+		if err != nil {
+			return s, err
+		}
+		defer f.Close()
+		b, e = readLimit(f, 2<<20)
+	} else {
+		b, e = n.metadata(ctx, addr)
+	}
+	if e != nil {
+		return s, e
+	}
+	if json.Unmarshal(b, &s) != nil || s.SchemaVersion != 1 || len(s.Mods) == 0 || len(s.Mods) > 100 || s.Name == "" {
+		return s, errors.New("数据源格式无效")
+	}
+	ids := map[string]bool{}
+	for _, v := range official {
+		ids[v.ID] = true
+	}
+	for i := range s.Mods {
+		m := &s.Mods[i]
+		m.Source = digest([]byte(addr))
+		if !validID(m.ID) || ids[m.ID] || m.Name == "" || m.DFLApi != 2 {
+			return s, fmt.Errorf("插件 ID 冲突或不兼容：%s", m.ID)
+		}
+		ids[m.ID] = true
+		switch m.Provider {
+		case "github":
+			if !repoPattern.MatchString(m.Repo) || !archivePattern.MatchString(m.Archive) {
+				return s, errors.New("GitHub 地址或附件名无效")
+			}
+		case "https":
+			if !secureURL(m.URL) || !validTag(m.Version) || !validHash(m.SHA256) || m.Size <= 0 || m.Size > limit || (!m.AllowPrerelease && semver.Prerelease(m.Version) != "") {
+				return s, errors.New("静态源须指定 HTTPS、v版本、大小与 SHA256")
+			}
+		default:
+			return s, errors.New("不支持的数据源类型")
+		}
+	}
+	return s, nil
+}
+func choose(m mod, list []release) candidate {
+	var best candidate
+	for _, r := range list {
+		if r.Draft || !validTag(r.Tag) || (!m.AllowPrerelease && (r.Prerelease || semver.Prerelease(r.Tag) != "")) || semver.Compare(r.Tag, best.Version) <= 0 {
+			continue
+		}
+		name := strings.ReplaceAll(m.Archive, "{tag}", r.Tag)
+		c := candidate{Name: name, Version: r.Tag, Notes: r.Body}
+		prefix := "https://github.com/" + m.Repo + "/releases/download/" + r.Tag + "/"
+		for _, a := range r.Assets {
+			if !strings.EqualFold(a.URL, prefix+a.Name) {
+				continue
+			}
+			switch a.Name {
+			case name:
+				c.URL = a.URL
+				c.Size = a.Size
+				c.Hash, _ = strings.CutPrefix(a.Digest, "sha256:")
+			case "SHA256SUMS.txt":
+				c.Sums = a.URL
+			}
+		}
+		if c.URL != "" && c.Size > 0 && c.Size <= limit {
+			best = c
+		}
+	}
+	return best
+}
+func (n *network) latest(ctx context.Context, m mod) (candidate, error) {
+	if m.Provider == "https" {
+		return candidate{Version: m.Version, Name: m.ID + ".zip", URL: m.URL, Hash: m.SHA256, Size: m.Size}, nil
+	}
+	var best candidate
+	for page := 1; ; page++ {
+		b, e := n.metadata(ctx, fmt.Sprintf("https://api.github.com/repos/%s/releases?per_page=100&page=%d", m.Repo, page))
+		if e != nil {
+			return best, e
+		}
+		var list []release
+		if e = json.Unmarshal(b, &list); e != nil {
+			return best, e
+		}
+		c := choose(m, list)
+		if semver.Compare(c.Version, best.Version) > 0 {
+			best = c
+		}
+		if len(list) < 100 {
+			break
+		}
+		if page >= 20 {
+			return candidate{}, errors.New("版本列表过长")
+		}
+	}
+	if best.URL == "" {
+		return candidate{}, errors.New("暂无兼容附件")
+	}
+	if best.Hash == "" && best.Sums != "" {
+		b, e := n.metadata(ctx, best.Sums)
+		if e != nil {
+			return candidate{}, e
+		}
+		for line := range strings.Lines(string(b)) {
+			fields := strings.Fields(line)
+			if len(fields) == 2 && strings.TrimPrefix(fields[1], "*") == best.Name {
+				best.Hash = fields[0]
+				break
+			}
+		}
+	}
+	if !validHash(best.Hash) {
+		return candidate{}, errors.New("缺少可信 SHA256")
+	}
+	return best, nil
+}
+func (n *network) update(ctx context.Context, c candidate) (string, error) {
+	if !validTag(c.Version) || semver.Prerelease(c.Version) != "" || semver.Compare(c.Version, version) <= 0 || c.Name != manager+"-"+c.Version+"-windows-amd64.zip" {
+		return "", errors.New("没有适用的新版管理器")
+	}
+	p, e := n.download(ctx, c, "release")
+	if e != nil {
+		return "", e
+	}
+	dst := filepath.Join(dataDir, "downloads", c.Name)
+	return dst, copyAtomic(p, dst)
+}
+func readLimit(r io.Reader, max int64) ([]byte, error) {
+	b, e := io.ReadAll(io.LimitReader(r, max+1))
+	if int64(len(b)) > max {
+		return nil, errors.New("文件过大")
+	}
+	return b, e
+}
+func safePath(p string) bool {
+	if !fs.ValidPath(p) || p == "." || strings.ContainsAny(p, `\:<>"|?*`+"\x00") || !filepath.IsLocal(filepath.FromSlash(p)) {
+		return false
+	}
+	for _, part := range strings.Split(p, "/") {
+		if strings.TrimRight(part, " .") != part || strings.Contains(part, "~") {
+			return false
+		}
+	}
+	return true
+}
+func extract(file string, m mod, tag string) (map[string][]byte, error) {
+	z, e := zip.OpenReader(file)
+	if e != nil {
+		return nil, e
+	}
+	defer z.Close()
+	if len(z.File) > 4096 {
+		return nil, errors.New("ZIP 项数过多")
+	}
+	files := map[string][]byte{}
+	seen := map[string]bool{}
+	prefix := "dfl/plugins/" + m.ID + "/"
+	left := int64(256 << 20)
+	for _, f := range z.File {
+		p := strings.TrimSuffix(f.Name, "/")
+		key := strings.ToLower(p)
+		if !safePath(p) || seen[key] || (!f.Mode().IsRegular() && !f.Mode().IsDir()) {
+			return nil, fmt.Errorf("不安全的 ZIP 路径：%q", p)
+		}
+		seen[key] = true
+		if f.Mode().IsDir() || !(strings.HasPrefix(p, prefix) || (p == teamsConfig && m.ID == "dynamic_teams") || (p == report && m.ID == "battle_reports")) {
+			continue
+		}
+		r, e := f.Open()
+		if e != nil {
+			return nil, e
+		}
+		b, e := readLimit(r, min(left, limit))
+		r.Close()
+		if e != nil {
+			return nil, e
+		}
+		left -= int64(len(b))
+		files[p] = b
+	}
+	var meta struct {
+		ID, Version string
+		API         int
+	}
+	if json.Unmarshal(files[prefix+"plugin.json"], &meta) != nil || meta.ID != m.ID || "v"+meta.Version != tag || meta.API != 2 || len(files[prefix+"main.gd"]) == 0 {
+		return nil, fmt.Errorf("%s 插件元数据或入口无效", m.ID)
+	}
+	if m.ID == "battle_reports" && len(files[report]) == 0 || m.ID == "dynamic_teams" && len(files[teamsConfig]) == 0 {
+		return nil, errors.New("缺少插件附带文件")
+	}
+	return files, nil
+}
+func (n *network) core(ctx context.Context, d loader) (map[string][]byte, error) {
+	files := map[string][]byte{marker: {}}
+	for p, h := range d.Files {
+		a := candidate{Name: p, URL: "https://raw.githubusercontent.com/" + loaderRepo + "/" + d.Commit + "/packages/core/files/" + p, Hash: h}
+		file, e := n.download(ctx, a, "raw")
+		if e != nil {
+			return nil, e
+		}
+		b, e := os.ReadFile(file)
+		if e != nil {
+			return nil, e
+		}
+		files[p] = b
+	}
+	var games map[string]string
+	if json.Unmarshal(files["dfl/games.json"], &games) != nil || games == nil {
+		return nil, errors.New("游戏版本映射无效")
+	}
+	games["259065065-7501643356-c66472fd7fd0d08f"] = "v0.1.280, build 27745522"
+	games["259065065-7501791964-eee0f7231a5b1f40"] = "v0.1.281, build 27745943"
+	files["dfl/games.json"], _ = json.Marshal(games)
+	return files, nil
+}
+func newer(tag, installed string) bool { return validTag(tag) && semver.Compare(tag, installed) > 0 }
