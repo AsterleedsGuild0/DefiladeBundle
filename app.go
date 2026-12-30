@@ -89,7 +89,8 @@ var privateURL = regexp.MustCompile(`(?i)https?://\S+`)
 
 func logEvent(msg string) {
 	msg = privateURL.ReplaceAllString(msg, "[URL]")
-	for _, s := range []string{os.Getenv("USERPROFILE"), os.Getenv("USERNAME")} {
+	home, _ := os.UserHomeDir()
+	for _, s := range []string{home, os.Getenv("USERNAME"), os.Getenv("USER")} {
 		if s != "" {
 			msg = strings.ReplaceAll(msg, s, "[用户]")
 		}

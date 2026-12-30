@@ -162,6 +162,18 @@ func (a *desktop) directory() {
 				ui.Button("更改目录").Style(flat).Disabled(a.busy).OnClick(func() { a.editing.Set(!a.editing.Peek()); a.game.Set(a.local.Root) })
 			}
 		})
+		if env := gameEnvironment(a.local.Root); env.Label != "" {
+			row(func() {
+				ui.Text(env.Label).Style(muted, s.SingleLine(true), s.Grow(1)).Tooltip(env.Prefix)
+				if env.UserData != "" {
+					ui.Button("打开用户数据").Style(flat).OnClick(func() {
+						if e := mygo.Shell.OpenPath(env.UserData); e != nil {
+							a.notify(e.Error())
+						}
+					})
+				}
+			})
+		}
 		ui.Show(func() bool { return a.local.Root == "" || a.editing.Get() }, func() {
 			row(func() {
 				ui.TextInput(a.game).ReadOnly(a.busy).Placeholder("输入或粘贴路径").Style(s.Grow(1))

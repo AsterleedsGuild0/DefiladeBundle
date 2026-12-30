@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,17 +44,6 @@ func TestSourcesAndProxy(t *testing.T) {
 		} else if e == nil {
 			t.Fatal(id)
 		}
-	}
-	target, _ := url.Parse("https://api.github.com")
-	p, e := proxyRule(target, "http=proxy:80;https=proxy:443", "localhost")
-	must(t, e)
-	if p.Host != "proxy:443" {
-		t.Fatal(p)
-	}
-	p, e = proxyRule(target, "proxy:80", "*.github.com")
-	must(t, e)
-	if p != nil {
-		t.Fatal(p)
 	}
 	for _, proto := range []string{"http", "https", "socks5", "socks5h"} {
 		cfg := settings{Mode: custom, Proxy: proto + "://localhost:7890", User: "tester", Password: "example-secret"}

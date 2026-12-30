@@ -175,7 +175,7 @@ func checkSEPlugins(s state) error {
 	if s.Components[seCore].Version == "" {
 		return nil
 	}
-	if user := userModRoot(); user != "" {
+	if user := userModRoot(s.Root); user != "" {
 		for _, m := range findExternal(s, user) {
 			if m.root == user {
 				return fmt.Errorf("存在未受管的用户模组：%s", m.Name)

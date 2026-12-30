@@ -20,12 +20,6 @@ const se132DLL = "4dcc402795f83e68e78d444374bbd26c5b4e13b5010fe1314adbe0cadffe42
 
 var errSEBackup = errors.New("缺少可信的 Sentry 原件，无法停用或卸载 DefiladeSE。请通过 Steam 验证游戏文件，再点击检查更新")
 
-func userModRoot() string {
-	if base := os.Getenv("APPDATA"); base != "" {
-		return filepath.Join(base, "Godot", "app_userdata", "Defilade")
-	}
-	return ""
-}
 func validModDir(rel string) bool {
 	if !safePath(rel) || !strings.HasPrefix(rel, "mods/") || strings.Count(rel, "/") > 3 {
 		return false
@@ -46,7 +40,7 @@ func (s state) target(id, name string) (string, string) {
 	}
 	root := s.Root
 	if meta.UserData {
-		root = userModRoot()
+		root = userModRoot(s.Root)
 	}
 	return root, meta.Directory + strings.TrimPrefix(name, pluginDir(id))
 }

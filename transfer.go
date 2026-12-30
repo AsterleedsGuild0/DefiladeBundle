@@ -153,7 +153,7 @@ func importData(ctx context.Context, path string, existing settings, locate func
 	if c.secretKey() == existing.secretKey() {
 		c.Password = existing.Password
 	}
-	if c.Game != "" && (!filepath.IsAbs(c.Game) || len(filepath.VolumeName(c.Game)) != 2) {
+	if c.Game != "" && !localPath(c.Game) {
 		return existing, errors.New("游戏目录必须位于本机")
 	}
 	client, e := httpClient(c)
@@ -165,7 +165,7 @@ func importData(ctx context.Context, path string, existing settings, locate func
 	seen := map[string]bool{}
 	for _, s := range pack.Games {
 		key := gameKey(s.Root)
-		if !filepath.IsAbs(s.Root) || len(filepath.VolumeName(s.Root)) != 2 {
+		if !localPath(s.Root) {
 			return existing, errors.New("原游戏目录无效")
 		}
 		root, err := gamePath(s.Root)
@@ -179,7 +179,7 @@ func importData(ctx context.Context, path string, existing settings, locate func
 				return existing, err
 			}
 		}
-		if strings.EqualFold(s.Root, c.Game) {
+		if samePath(s.Root, c.Game) {
 			c.Game = root
 		}
 		s.Root = root

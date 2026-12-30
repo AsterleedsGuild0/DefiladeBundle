@@ -12,7 +12,9 @@ import (
 
 func TestAdoptSEWithoutOriginal(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())
-	root := seFixture(t, "1.3.2")
+	root := filepath.Join(t.TempDir(), "steamapps/common/Defilade")
+	must(t, os.MkdirAll(filepath.Dir(root), 0700))
+	must(t, os.Rename(seFixture(t, "1.3.2"), root))
 	writeFile(t, root, "Defilade.exe", "game")
 	writeFile(t, root, dll, "original")
 	writeFile(t, root, seDLL, "MZ DefiladeSE")
@@ -24,7 +26,7 @@ func TestAdoptSEWithoutOriginal(t *testing.T) {
 	for _, v := range []string{"saves/run.sav", "config.json", "net_report.json", "hang_report.json", "other.json", "logs/debug.log", "custom.txt"} {
 		writeFile(t, root, dir+v, "personal")
 	}
-	user := userModRoot()
+	user := userModRoot(root)
 	writeFile(t, user, "mods/second/mod.json", `{"id":"second","version":"1.0.0","depends":["zombie_mode"]}`)
 	writeFile(t, user, "mods/second/main.gd", "mod")
 	s := empty(root)

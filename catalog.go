@@ -76,13 +76,13 @@ var official = []mod{
 	{ID: "defilade_optimizer", Name: "性能优化", Repo: "AsterleedsGuild0/DefiladeOptimizer", Archive: "DefiladeOptimizer-{tag}.zip", Provider: "github", Source: "官方", AllowPrerelease: true, DFLApi: 2},
 	{ID: "battle_reports", Name: "战报分析", Repo: "AsterleedsGuild0/Defilade-AAR", Archive: "BattleReports-{tag}.zip", Provider: "github", Source: "官方", AllowPrerelease: true, DFLApi: 2},
 }
-var managerMod = mod{Repo: project, Archive: manager + "-{tag}-windows-amd64.zip"}
+var managerMod = mod{Repo: project, Archive: managerArchive}
 var tagPattern = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$`)
 var idPattern = regexp.MustCompile(`^[a-z0-9_-]{1,80}$`)
 var repoPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+/[a-zA-Z0-9_][a-zA-Z0-9_.-]*$`)
 var archivePattern = regexp.MustCompile(`^[a-zA-Z0-9_.-]*\{tag\}[a-zA-Z0-9_.-]*\.zip$`)
 
-func validID(id string) bool  { return idPattern.MatchString(id) && filepath.IsLocal(id) && id != "dfl" }
+func validID(id string) bool  { return idPattern.MatchString(id) && gameLocal(id) && id != "dfl" }
 func validTag(v string) bool  { return tagPattern.MatchString(v) && semver.IsValid(v) }
 func digest(b []byte) string  { return fmt.Sprintf("%x", sha256.Sum256(b)) }
 func validHash(s string) bool { _, e := hex.DecodeString(s); return len(s) == 64 && e == nil }
@@ -355,7 +355,7 @@ func (n *network) latest(ctx context.Context, m mod) (candidate, error) {
 	return best, nil
 }
 func (n *network) update(ctx context.Context, c candidate) (string, error) {
-	if !validTag(c.Version) || semver.Prerelease(c.Version) != "" || semver.Compare(c.Version, version) <= 0 || c.Name != manager+"-"+c.Version+"-windows-amd64.zip" {
+	if !validTag(c.Version) || semver.Prerelease(c.Version) != "" || semver.Compare(c.Version, version) <= 0 || c.Name != strings.ReplaceAll(managerArchive, "{tag}", c.Version) {
 		return "", errors.New("没有适用的新版管理器")
 	}
 	p, e := n.download(ctx, c, "release")
@@ -373,7 +373,7 @@ func readLimit(r io.Reader, max int64) ([]byte, error) {
 	return b, e
 }
 func safePath(p string) bool {
-	if !fs.ValidPath(p) || p == "." || strings.ContainsAny(p, `\:<>"|?*`+"\x00") || !filepath.IsLocal(filepath.FromSlash(p)) {
+	if !fs.ValidPath(p) || p == "." || strings.ContainsAny(p, `\:<>"|?*`+"\x00") || !gameLocal(p) {
 		return false
 	}
 	for _, part := range strings.Split(p, "/") {

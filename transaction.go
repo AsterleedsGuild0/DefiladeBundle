@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"golang.org/x/sys/windows"
 	"maps"
 	"os"
 	"path"
@@ -98,7 +97,7 @@ func readStateAt(root, dir string) (state, error) {
 	if e != nil {
 		return state{}, e
 	}
-	if !strings.EqualFold(root, s.Root) || s.Components == nil || s.Files == nil || s.Dirs == nil || s.Generation == 0 {
+	if !samePath(root, s.Root) || s.Components == nil || s.Files == nil || s.Dirs == nil || s.Generation == 0 {
 		return state{}, errors.New("安装记录损坏或目录已变更")
 	}
 	for name, f := range s.Files {
@@ -264,12 +263,8 @@ func (p *plan) prepare() (journal, error) {
 		needed += backupSpace
 	}
 	for base, size := range map[string]uint64{root: needed, dir: backupSpace} {
-		var free uint64
-		ptr, err := windows.UTF16PtrFromString(base)
+		free, err := freeSpace(base)
 		if err != nil {
-			return j, err
-		}
-		if err = windows.GetDiskFreeSpaceEx(ptr, &free, nil, nil); err != nil {
 			return j, err
 		}
 		if free < size+1<<20 {
@@ -367,7 +362,7 @@ func replace(s state, c change, data []byte) error {
 	return nil
 }
 func finish(root string, j journal, s state) error {
-	if !strings.EqualFold(j.Root, root) || j.Generation == 0 || j.Generation != s.Generation && j.Generation != s.Generation+1 {
+	if !samePath(j.Root, root) || j.Generation == 0 || j.Generation != s.Generation && j.Generation != s.Generation+1 {
 		return errors.New("事务与安装记录不匹配")
 	}
 	dirs := j.Created
@@ -433,14 +428,11 @@ func collect(s state) error {
 	return nil
 }
 func withLock(root string, fn func() error) error {
-	key, _ := windows.UTF16PtrFromString(`Local\DefiladeManager-` + digest([]byte(strings.ToLower(root))))
-	h, e := windows.CreateMutex(nil, false, key)
-	if h != 0 {
-		defer windows.CloseHandle(h)
-	}
+	unlock, e := lockGame(root)
 	if e != nil {
 		return fmt.Errorf("目录写锁：%w", e)
 	}
+	defer unlock()
 	if e = gameClosed(root); e != nil {
 		return e
 	}
