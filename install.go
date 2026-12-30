@@ -81,7 +81,7 @@ func (p *plan) put(id string, c component, files map[string][]byte, fix bool) er
 		if e != nil {
 			return e
 		}
-		old, tracked := p.old.Files[name]
+		old, tracked := p.next.Files[name]
 		if tracked && old.ID != id {
 			return fmt.Errorf("所有权冲突：%s", name)
 		}
@@ -122,15 +122,20 @@ func (p *plan) loader(d loader, files map[string][]byte, fix bool) error {
 		return e
 	}
 	var original string
-	if s.Revision == 0 {
+	rebase := s.Revision > 0 && now != s.Files[dll].Hash
+	if s.Revision == 0 || rebase {
 		if !slices.Contains(d.Originals, now) {
 			return errors.New("未知游戏 DLL，未覆盖；请验证游戏或接管旧版")
 		}
+		if rebase {
+			if !fix {
+				return errors.New("Steam 已恢复已知原版，请选择修复，重新建立备份基线")
+			}
+			p.next.Files[dll] = owned{ID: coreID, Hash: now, Original: now}
+			p.kept = append(p.kept, "当前 Steam 原版作为新还原基线："+now)
+		}
 		original = filepath.Join(s.Root, dll)
 	} else {
-		if now != s.Files[dll].Hash {
-			return errors.New("游戏 DLL 已改变，不能回写旧备份，请检查 Steam 更新")
-		}
 		original, e = verified(s.Root, s.Files[dll].Original)
 		if e != nil {
 			return e
@@ -140,7 +145,7 @@ func (p *plan) loader(d loader, files map[string][]byte, fix bool) error {
 	if e != nil {
 		return e
 	}
-	if s.Revision == 0 && digest(b) != now {
+	if (s.Revision == 0 || rebase) && digest(b) != now {
 		return errors.New("原版已改变")
 	}
 	files[backupDLL] = b

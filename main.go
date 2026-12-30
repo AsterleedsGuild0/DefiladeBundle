@@ -56,6 +56,17 @@ func (a *desktop) view() {
 			})
 			ui.Dynamic(func() {
 				page := a.page.Get()
+				if preview := a.preview.Get(); preview != nil {
+					ui.Text(preview.title).Style(strong)
+					ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.Padding(12)).Children(func() { ui.Text(preview.detail) })
+					ui.PrimaryButton("确认执行").OnClick(func() {
+						select {
+						case preview.accept <- struct{}{}:
+						default:
+						}
+					})
+					return
+				}
 				a.revision.Get()
 				ui.ScrollView().Style(s.Grow(1), s.Gap(14), s.Width(s.Fill)).Children(func() {
 					switch page {
@@ -76,7 +87,7 @@ func (a *desktop) view() {
 				})
 			})
 			ui.Divider()
-			ui.Show(a.busy, func() { ui.ProgressBar(a.progress) })
+			ui.Show(func() bool { return a.busy.Get() && a.preview.Get() == nil }, func() { ui.ProgressBar(a.progress) })
 			row(func() {
 				ui.Text(a.status).Style(muted, s.Grow(1), s.MaxLines(2))
 				ui.Show(a.busy, func() { ui.Button("取消").OnClick(func() { a.cancel() }) })

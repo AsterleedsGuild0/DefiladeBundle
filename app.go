@@ -15,6 +15,11 @@ import (
 	"time"
 )
 
+type confirmation struct {
+	title, detail string
+	accept        chan struct{}
+}
+
 type desktop struct {
 	win                                    *mygo.Window
 	host                                   *ui.Context
@@ -30,12 +35,14 @@ type desktop struct {
 	revision                               *ui.Signal[int]
 	picks                                  map[string]*ui.Signal[bool]
 	cancel                                 context.CancelFunc
+	preview                                *ui.Signal[*confirmation]
 }
 
 func defaultSettings() settings { return settings{Mode: system, Strategy: first} }
 func newDesktop(c settings) *desktop {
 	d, _ := parseLoader(baseline)
 	a := &desktop{cfg: c, dfl: d, items: map[string]item{}, local: empty(""), picks: map[string]*ui.Signal[bool]{}, page: ui.NewSignal(pages[0]), status: ui.NewSignal("就绪"), game: ui.NewSignal(c.Game), query: ui.NewSignal(""), filter: ui.NewSignal("全部"), log: ui.NewSignal(""), busy: ui.NewSignal(false), configs: ui.NewSignal(false), revision: ui.NewSignal(0), progress: ui.NewSignal(-1.0)}
+	a.preview = ui.NewSignal[*confirmation](nil)
 	for _, m := range official {
 		a.items[m.ID] = item{Mod: m, Origin: "官方"}
 	}
@@ -273,8 +280,14 @@ func (a *desktop) action(action string, ids ...string) {
 		if action == uninstall && slices.Contains(ids, coreID) {
 			title += "（含全部受管插件）"
 		}
-		if ctx.Err() != nil || !a.confirm(title, p.preview()) {
-			return nil, "已取消", nil
+		request := &confirmation{title, p.preview(), make(chan struct{}, 1)}
+		a.host.Post(func() { a.preview.Set(request); a.status.Set("请核对变更路径") })
+		select {
+		case <-ctx.Done():
+			a.host.Post(func() { a.preview.Set(nil) })
+			return nil, "", ctx.Err()
+		case <-request.accept:
+			a.host.Post(func() { a.preview.Set(nil) })
 		}
 		if e = p.commit(ctx, n.progress); e != nil {
 			return reload, "", e

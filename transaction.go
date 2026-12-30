@@ -90,6 +90,15 @@ func readState(root string) (state, error) {
 			return state{}, fmt.Errorf("文件记录无效：%s", name)
 		}
 	}
+	for id, c := range s.Components {
+		if id != coreID && (!validID(id) || !validTag(c.Version)) {
+			return state{}, errors.New("组件记录无效")
+		}
+	}
+	_, hasCore := s.Components[coreID]
+	if hasCore != (s.Revision > 0) || !hasCore && (len(s.Components) != 0 || s.Files[dll].ID != "") {
+		return state{}, errors.New("加载器记录不一致")
+	}
 	for d := range s.Dirs {
 		if !managedDir(d) {
 			return state{}, errors.New("目录记录无效")
