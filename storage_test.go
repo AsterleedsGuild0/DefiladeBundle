@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -32,7 +33,7 @@ func TestPortableData(t *testing.T) {
 	writeFile(t, root, old+blobs+"mine", "dev backup")
 	s := applyPlan(t, p)
 	applyPlan(t, q)
-	if gameStore(root) == gameStore(other) || gameStore(root) != gameStore(strings.ToUpper(root)) {
+	if gameStore(root) == gameStore(other) || (gameStore(root) == gameStore(strings.ToUpper(root))) != (runtime.GOOS == "windows") {
 		t.Fatal("game path isolation")
 	}
 	expect(t, gameStore(root), blobs+s.Files[dll].Original, "original")

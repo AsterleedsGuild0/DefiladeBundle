@@ -1,8 +1,21 @@
-# Windows 使用说明
+# 使用说明
+
+以下步骤适用于 Windows 和 Linux。Linux 的差异见「Linux 与 Proton」。
 
 1. 解压到游戏目录外，关闭游戏。首次启动自动查找 Steam 游戏库。多份安装时选择目标；也可浏览或输入 `Defilade.exe` 所在目录后点「应用」。
 2. 检查更新后，勾选要安装的 MOD，点击「安装 / 更新所选」。审核目录、文件列表和依赖后确认。DFL 也可在「加载器与依赖」单独安装、检查和修复。保留 `dfl/ANY_VERSION`，游戏更新后插件不一定兼容。
 3. 从 Steam 启动游戏。战报插件安装后可在管理器点「打开战报」，用浏览器选择游戏保存的战报 ZIP。管理器不需要常驻。
+
+## Linux 与 Proton
+
+需要 x64 系统和 GTK 4.14 或更高版本（Arch、Fedora 的 `gtk4`，Debian、Ubuntu 的 `libgtk-4-1`）。解压 `DefiladeModManager-v版本号-linux-amd64.tar.gz` 后运行 `DefiladeModManager`。请直接在系统中运行，不要通过 Wine 或 Proton 启动管理器。
+
+- 自动检测原生、Flatpak 和 Snap 版 Steam，以及 `libraryfolders.vdf` 中的其他游戏库。
+- 游戏目录下方显示上次启动使用的 Proton 版本和前缀 `steamapps/compatdata/5246700/pfx`。首次使用请先从 Steam 启动一次游戏以创建前缀。「打开用户数据」打开前缀内的 `Godot/app_userdata/Defilade`，其中有 `dfl.log`、日志和用户目录 MOD。
+- 自动接管会扫描前缀内的用户目录 MOD。游戏不在 Steam 库中时无法定位前缀，只管理游戏目录内的 MOD。
+- 管理器数据位于 `$XDG_DATA_HOME/DefiladeModManager`，默认 `~/.local/share/DefiladeModManager`。删除或重建前缀不影响安装记录。导出的数据只能在同类系统中导入。
+- 「系统代理」读取环境变量 `HTTPS_PROXY`、`HTTP_PROXY` 和 `NO_PROXY`。保存代理密码需要 GNOME Keyring、KWallet 等密钥服务。
+- Proton 查找文件不区分大小写。提示「目录大小写冲突」时，按提示把已有目录改名，例如 `Mods` 改为 `mods`。
 
 ## 本地导入与加载器切换
 
@@ -15,7 +28,7 @@
 
 ## 自动接管 DefiladeSE
 
-关闭游戏，选择游戏目录或点击「检查更新」。管理器先扫描游戏目录，再扫描 `%APPDATA%\Godot\app_userdata\Defilade` 下的 `mods`。接管只登记安装记录并备份加载器，不改动游戏文件。已接管的模组可校验、更新和卸载，首次更新后绑定所选来源。缺少依赖或无法安全接管的模组暂时只读，原因见操作日志。
+关闭游戏，选择游戏目录或点击「检查更新」。管理器先扫描游戏目录，再扫描 `%APPDATA%\Godot\app_userdata\Defilade`（Linux 为 Proton 前缀内的同一目录）下的 `mods`。接管只登记安装记录并备份加载器，不改动游戏文件。已接管的模组可校验、更新和卸载，首次更新后绑定所选来源。缺少依赖或无法安全接管的模组暂时只读，原因见操作日志。
 
 如有同版本原包，可将 ZIP 放在模组目录旁并与目录同名，例如 `mods/zombie_mode.zip`。接管时优先核对包内清单；没有原包时只登记可识别的脚本、资源和清单，未知文件留在原处。存档、个人配置、日志和运行报告不随模组卸载。若更新遇到未接管文件冲突，可先通过「导入 ZIP」导入同版本原包。
 
@@ -40,7 +53,7 @@
 
 在「数据源」输入 HTTPS JSON 地址或本地文件路径。插件可以执行代码，只信任你了解的作者。同 ID 冲突时停用其他源，切换来源前先卸载原插件。选择「安装 / 更新所选」时，如果有新版 DFL，会一并显示在预览中。更新保留已有的 `dfl/dynamic_teams.json`。
 
-「设置」可下载新版管理器，下载校验后在资源管理器定位文件，退出再解压替换。「打开数据目录」会打开 `%LOCALAPPDATA%\DefiladeModManager`，其中存放设置、日志、缓存和管理器更新包。
+「设置」可下载新版管理器，下载校验后在文件管理器定位文件，退出再解压替换。「打开数据目录」会打开 `%LOCALAPPDATA%\DefiladeModManager`（Linux 为 `~/.local/share/DefiladeModManager`），其中存放设置、日志、缓存和管理器更新包。
 
 安装记录、原版备份和中断恢复记录按游戏路径保存在数据目录的 `games` 下。更换 EXE 仍可读取，清理下载缓存不会影响备份。不要手动删除这些数据。可从「设置」打开当前游戏备份目录。
 

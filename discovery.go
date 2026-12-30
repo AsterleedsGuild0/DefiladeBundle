@@ -104,7 +104,7 @@ func (a *desktop) discoverMods() {
 		return
 	}
 	go func() {
-		found := findExternal(s, userModRoot())
+		found := findExternal(s, userModRoot(s.Root))
 		next, err := adoptSE(s, found)
 		for id := range found {
 			if _, ok := next.Components[id]; ok {
