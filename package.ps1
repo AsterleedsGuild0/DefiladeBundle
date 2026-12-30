@@ -50,7 +50,7 @@ try {
     if ($LASTEXITCODE) { throw 'DFL checkout failed' }
     $core = "$tmp/source/packages/core/files"
     if ((Get-FileHash "$core/$dll").Hash -ne '55F0291CB5DB3ACDF8F57B837BF2332F3E26AF5407CF5812D0FA62BDABD56EE7') { throw 'Unexpected DFL DLL' }
-    Copy-Item "$core/$dll", "$PSScriptRoot/INSTALL.md" $stage
+    Copy-Item "$core/$dll", "$PSScriptRoot/INSTALL.md", "$PSScriptRoot/LICENSE" $stage
     [IO.File]::WriteAllText("$stage/version.txt", "$tag`n")
     [IO.File]::WriteAllText("$stage/mods.txt", ($components.id -join "`n") + "`n")
     foreach ($ext in 'bat','ps1','sh') {
@@ -71,6 +71,9 @@ try {
         $meta = Get-Content "$plugin/plugin.json" -Raw | ConvertFrom-Json
         if ($meta.id -cne $c.id -or $meta.api -ne 2 -or "v$($meta.version)" -cne $c.tag -or !(Test-Path "$plugin/main.gd")) { throw "Invalid plugin: $zip" }
         Copy-Item $plugin "$stage/dfl/plugins" -Recurse
+        if (!$c.files.LICENSE -and (Test-Path "$dir/files/LICENSE")) {
+            Copy-Item "$dir/files/LICENSE" "$stage/docs/$($c.id)-LICENSE"
+        }
         if (Test-Path "$dir/files/INSTALL.md") { Copy-Item "$dir/files/INSTALL.md" "$stage/docs/$($c.id).md" }
         if ($c.files) {
             foreach ($item in $c.files.GetEnumerator()) {

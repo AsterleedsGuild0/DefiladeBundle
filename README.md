@@ -28,3 +28,7 @@
 请保留游戏目录里的 `.DefiladeBundle`，卸载要用它。没有备份的旧版请参考[手动卸载](INSTALL.md#手动卸载)。
 
 [维护者：添加 MOD 与自动发布](RELEASING.md)
+
+## 许可
+
+整合包的安装脚本和打包工具采用 [MIT 许可](LICENSE)。DFL 和各 MOD 保留各自的版权与许可，随包提供的许可文件见 `docs/`。
