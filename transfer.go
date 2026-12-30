@@ -150,6 +150,7 @@ func importData(ctx context.Context, path string, existing settings, locate func
 	}
 	c := pack.Settings
 	normalize(&c)
+	c.Token = existing.Token
 	if c.secretKey() == existing.secretKey() {
 		c.Password = existing.Password
 	}

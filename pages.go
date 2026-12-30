@@ -224,6 +224,7 @@ func (a *desktop) review(r *confirmation) {
 func (a *desktop) networkPage() {
 	timeout := ui.NewSignal(strconv.Itoa(int(a.cfg.timeout() / time.Second)))
 	mode, addr, user, password, strategy := ui.NewSignal(a.cfg.Mode), ui.NewSignal(a.cfg.Proxy), ui.NewSignal(a.cfg.User), ui.NewSignal(a.cfg.Password), ui.NewSignal(a.cfg.Strategy)
+	token := ui.NewSignal(a.cfg.Token)
 	save := func() bool {
 		c := a.cfg
 		seconds, err := strconv.Atoi(strings.TrimSpace(timeout.Peek()))
@@ -237,6 +238,11 @@ func (a *desktop) networkPage() {
 		c.User = user.Peek()
 		c.Password = password.Peek()
 		c.Strategy = strategy.Peek()
+		c.Token = strings.TrimSpace(token.Peek())
+		if !tokenPattern.MatchString(c.Token) {
+			a.notify("GitHub 令牌含有无效字符")
+			return false
+		}
 		cl, e := httpClient(c)
 		if e != nil {
 			a.notify(e.Error())
@@ -244,6 +250,7 @@ func (a *desktop) networkPage() {
 		}
 		cl.CloseIdleConnections()
 		changed := c.Password != a.cfg.Password || c.secretKey() != a.cfg.secretKey()
+		newToken := c.Token != a.cfg.Token
 		if c.Mode != a.cfg.Mode || c.Proxy != a.cfg.Proxy || c.TimeoutSeconds != a.cfg.TimeoutSeconds {
 			c.Timings = nil
 		}
@@ -251,16 +258,20 @@ func (a *desktop) networkPage() {
 			return false
 		}
 		a.invalidate()
+		var issues []string
 		if changed {
-			if c.Password != "" {
-				e = mygo.Secrets.Set(c.secretKey(), []byte(c.Password))
-			} else {
-				e = mygo.Secrets.Delete(c.secretKey())
+			if e = storeSecret(c.secretKey(), c.Password); e != nil {
+				issues = append(issues, "密码仅本次有效："+e.Error())
 			}
-			if e != nil {
-				a.notify("密码仅本次有效：" + e.Error())
-				return false
+		}
+		if newToken {
+			if e = storeSecret(tokenKey, c.Token); e != nil {
+				issues = append(issues, "令牌仅本次有效："+e.Error())
 			}
+		}
+		if len(issues) > 0 {
+			a.notify(strings.Join(issues, "；"))
+			return false
 		}
 		a.notify("网络设置已保存")
 		return true
@@ -299,6 +310,13 @@ func (a *desktop) networkPage() {
 			}
 			return "优先使用所选镜像，不支持的资源或失败的请求回退到官方。"
 		}).Style(muted)
+		row(func() {
+			ui.Text("GitHub 令牌（可选）").Style(strong)
+			ui.Spacer()
+			ui.Button("创建令牌").Style(flat).OnClick(func() { mygo.Shell.OpenExternal(tokenPage) })
+			ui.TextInput(token).Password(true).Placeholder("github_pat_…").Style(s.Width(300))
+		})
+		ui.Text("检查更新使用 GitHub API，匿名时每个 IP 每小时限 60 次，填写令牌后为 5000 次。创建时不要勾选任何权限。令牌保存在系统密钥库，只发送给 api.github.com。").Style(muted)
 		row(func() {
 			ui.PrimaryButton("保存设置").Disabled(a.busy).OnClick(func() { save() })
 			a.button("保存并测速", func() {

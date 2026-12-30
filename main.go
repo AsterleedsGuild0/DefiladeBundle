@@ -480,6 +480,8 @@ func main() {
 		normalize(&cfg)
 		secret, _ := mygo.Secrets.Get(cfg.secretKey())
 		cfg.Password = string(secret)
+		secret, _ = mygo.Secrets.Get(tokenKey)
+		cfg.Token = string(secret)
 		a := newDesktop(cfg)
 		a.win = mygo.NewWindow(mygo.WindowOptions{Title: "Defilade MOD Manager", Width: 1080, Height: 750, MinWidth: 940, MinHeight: 640, Content: ui.View(a.view)})
 		a.win.SetIcon(logoPNG)

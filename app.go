@@ -251,9 +251,15 @@ func (a *desktop) refresh() {
 		if e != nil {
 			issues = append(issues, e.Error())
 		}
+		// notices reports the quota once for all repositories.
+		report := func(name string, e error) {
+			if quota := (*quotaError)(nil); !errors.As(e, &quota) {
+				issues = append(issues, name+"："+e.Error())
+			}
+		}
 		update, e := n.latest(ctx, managerMod)
 		if e != nil {
-			issues = append(issues, "管理器："+e.Error())
+			report("管理器", e)
 			update = candidate{}
 		}
 		for id, it := range rows {
@@ -267,10 +273,11 @@ func (a *desktop) refresh() {
 			it.Latest, e = n.latest(ctx, it.Mod)
 			if e != nil {
 				it.Err = e.Error()
-				issues = append(issues, it.Mod.Name+"："+it.Err)
+				report(it.Mod.Name, e)
 			}
 			rows[id] = it
 		}
+		issues = append(n.notices(), issues...)
 		msg := "检查完成 · " + time.Now().Format("15:04")
 		if len(issues) > 0 {
 			msg += " · " + strings.Join(issues, "；")

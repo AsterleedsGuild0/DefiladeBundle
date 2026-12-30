@@ -33,6 +33,7 @@ type endpoint struct {
 type settings struct {
 	Game, Mode, Proxy, User, Strategy string
 	Password                          string `json:"-"`
+	Token                             string `json:"-"`
 	Sources                           []endpoint
 	Mirrors                           []endpoint `json:"-"`
 	Theme                             string
@@ -49,6 +50,8 @@ type network struct {
 	client   *http.Client
 	progress func(string, float64)
 	blocked  map[string]bool
+	quota    *quotaError
+	badToken bool
 }
 
 func connect(c settings, progress func(string, float64)) (*network, error) {
@@ -183,6 +186,11 @@ func (n *network) get(ctx context.Context, addr string, headers http.Header) (*h
 	}
 	if r.StatusCode != 200 && r.StatusCode != 304 && r.StatusCode != 206 {
 		r.Body.Close()
+		if strings.HasPrefix(addr, githubAPI) {
+			if e := refused(r, req.Header.Get("Authorization") != ""); e != nil {
+				return nil, e
+			}
+		}
 		return nil, fmt.Errorf("%s HTTP %d，Retry-After: %s", req.URL.Host, r.StatusCode, r.Header.Get("Retry-After"))
 	}
 	return r, nil
@@ -194,15 +202,31 @@ type cached struct {
 	At   time.Time
 }
 
+func cacheFile(addr string) string {
+	return filepath.Join(dataDir, "cache", digest([]byte(addr))+".json")
+}
 func (n *network) metadata(ctx context.Context, addr string) ([]byte, error) {
-	path := filepath.Join(dataDir, "cache", digest([]byte(addr))+".json")
+	path := cacheFile(addr)
 	var prev cached
 	h := http.Header{}
 	if loadJSON(path, &prev) == nil && prev.ETag != "" {
 		h.Set("If-None-Match", prev.ETag)
 	}
+	if strings.HasPrefix(addr, githubAPI) {
+		if n.quota != nil {
+			return nil, n.quota
+		}
+		if n.cfg.Token != "" {
+			h.Set("Authorization", "Bearer "+n.cfg.Token)
+		}
+	}
 	r, e := n.get(ctx, addr, h)
+	if errors.Is(e, errToken) {
+		n.badToken, n.cfg.Token = true, ""
+		return n.metadata(ctx, addr)
+	}
 	if e != nil {
+		errors.As(e, &n.quota)
 		return nil, e
 	}
 	defer r.Body.Close()
@@ -374,7 +398,9 @@ func (n *network) measure(ctx context.Context, all bool) map[string]measurement 
 	start := time.Now()
 	asset, err := n.latest(ctx, official[0])
 	result := map[string]measurement{"api": {MS: max(1, time.Since(start).Milliseconds())}}
-	if err != nil {
+	if n.quota != nil {
+		result["api"] = measurement{Err: n.quota.Error()}
+	} else if err != nil {
 		result["api"] = measurement{Err: err.Error()}
 	}
 	lines := []endpoint{{Name: only, Raw: true, Release: true}}

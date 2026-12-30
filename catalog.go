@@ -314,9 +314,15 @@ func (n *network) latest(ctx context.Context, m mod) (candidate, error) {
 	}
 	var best candidate
 	for page := 1; ; page++ {
-		b, e := n.metadata(ctx, fmt.Sprintf("https://api.github.com/repos/%s/releases?per_page=100&page=%d", m.Repo, page))
+		b, e := n.metadata(ctx, releasesURL(m.Repo, page))
 		if e != nil {
-			return best, e
+			if quota := (*quotaError)(nil); !errors.As(e, &quota) {
+				return best, e
+			}
+			if best = n.withoutAPI(ctx, m); best.URL == "" {
+				return best, e
+			}
+			break
 		}
 		var list []release
 		if e = json.Unmarshal(b, &list); e != nil {
