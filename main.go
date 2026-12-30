@@ -355,7 +355,7 @@ func main() {
 			return
 		}
 		normalize(&cfg)
-		secret, _ := mygo.Secrets.Get("proxy")
+		secret, _ := mygo.Secrets.Get(cfg.secretKey())
 		cfg.Password = string(secret)
 		a := newDesktop(cfg)
 		a.win = mygo.NewWindow(mygo.WindowOptions{Title: "Defilade MOD Manager", Width: 1080, Height: 750, MinWidth: 940, MinHeight: 640, Content: ui.View(a.view)})

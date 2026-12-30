@@ -158,7 +158,7 @@ func (a *desktop) networkPage() {
 			return false
 		}
 		cl.CloseIdleConnections()
-		changed := c.Password != a.cfg.Password
+		changed := c.Password != a.cfg.Password || c.secretKey() != a.cfg.secretKey()
 		if c.Mode != a.cfg.Mode || c.Proxy != a.cfg.Proxy {
 			c.Timings = nil
 		}
@@ -168,9 +168,9 @@ func (a *desktop) networkPage() {
 		a.invalidate()
 		if changed {
 			if c.Password != "" {
-				e = mygo.Secrets.Set("proxy", []byte(c.Password))
+				e = mygo.Secrets.Set(c.secretKey(), []byte(c.Password))
 			} else {
-				e = mygo.Secrets.Delete("proxy")
+				e = mygo.Secrets.Delete(c.secretKey())
 			}
 			if e != nil {
 				a.notify("密码仅本次有效：" + e.Error())
@@ -438,6 +438,72 @@ func (a *desktop) openDataDir() {
 	}
 }
 
+func (a *desktop) transferData(importing bool) {
+	label := "导出管理器数据"
+	if importing {
+		label = "导入管理器数据"
+	}
+	cfg := a.cfg
+	a.run(label, func(ctx context.Context, _ *network) (func(), string, error) {
+		if !importing {
+			dst, e := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: a.win, Title: label, DefaultPath: "DefiladeManager-backup.zip"})
+			if e != nil || dst == "" {
+				return nil, "已取消", e
+			}
+			if filepath.Ext(dst) == "" {
+				dst += ".zip"
+			}
+			if e = exportData(ctx, dst, cfg); e != nil {
+				return nil, "", e
+			}
+			mygo.Shell.ShowItemInFolder(dst)
+			return nil, "已导出设置、安装记录与原件备份", nil
+		}
+		paths, e := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Title: "选择管理器备份 ZIP"})
+		if e != nil || len(paths) == 0 {
+			return nil, "已取消", e
+		}
+		if !a.confirm(label, "只导入自己保存的 ZIP。将替换设置、代理和外部数据源，并核对游戏文件。不会覆盖冲突的安装记录或改写游戏文件。") {
+			return nil, "已取消", nil
+		}
+		c, e := importData(ctx, paths[0], cfg, func(old string) (string, error) {
+			paths, e := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Directory: true, Title: "选择原游戏的新位置：" + old})
+			if e != nil {
+				return "", e
+			}
+			if len(paths) == 0 {
+				return "", context.Canceled
+			}
+			return paths[0], nil
+		})
+		if e != nil {
+			return nil, "", e
+		}
+		return func() {
+			a.cfg = c
+			a.theme(c.Theme)
+			a.local = empty("")
+			a.game.Set(c.Game)
+			a.editing.Set(false)
+			if root, err := gamePath(c.Game); err == nil {
+				s, err := readState(root)
+				if err == nil {
+					a.local = s
+				} else {
+					a.notify(err.Error())
+				}
+			}
+			a.items = map[string]item{}
+			for _, m := range official {
+				a.items[m.ID] = item{Mod: m, Origin: m.Source}
+			}
+			a.sourceInfo = map[string]string{}
+			a.invalidate()
+			a.inspect()
+		}, "导入完成，请检查更新以刷新数据源", nil
+	})
+}
+
 func (a *desktop) settingsPage() {
 	theme := ui.NewSignal(a.cfg.Theme)
 	check := ui.NewSignal(a.cfg.CheckUpdates)
@@ -461,12 +527,28 @@ func (a *desktop) settingsPage() {
 			})
 		})
 	})
-	ui.Row().Style(card).Children(func() {
-		ui.Column().Style(s.Basis(0), s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
-			ui.Text("管理器数据").Style(strong)
-			ui.Text(dataDir).Style(muted, s.SingleLine(true)).Tooltip(dataDir)
+	ui.Column().Style(card).Children(func() {
+		row(func() {
+			ui.Column().Style(s.Basis(0), s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+				ui.Text("管理器数据").Style(strong)
+				ui.Text(dataDir).Style(muted, s.SingleLine(true)).Tooltip(dataDir)
+			})
+			a.button("打开数据目录", a.openDataDir)
 		})
-		a.button("打开数据目录", a.openDataDir)
+		row(func() {
+			ui.Button("打开游戏备份目录").Disabled(func() bool { return a.busy.Get() || a.local.Root == "" || len(originals(a.local)) == 0 }).OnClick(func() {
+				dir, e := checked(gameStore(a.local.Root), "backups")
+				if e == nil {
+					e = mygo.Shell.OpenPath(dir)
+				}
+				if e != nil {
+					a.notify(e.Error())
+				}
+			})
+			ui.Spacer()
+			a.button("导出管理器数据", func() { a.transferData(false) })
+			a.button("导入管理器数据", func() { a.transferData(true) })
+		})
 	})
 	ui.Row().Style(card).Children(func() {
 		ui.Text("下载缓存").Style(strong)

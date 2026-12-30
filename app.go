@@ -308,8 +308,8 @@ func (a *desktop) action(action string, ids ...string) {
 			return nil, "无需变更", nil
 		}
 		title := requested + " · 确认文件变更"
-		if s.Revision == 0 && p.next.Revision != 0 && action != migrate {
-			title += "（含 DFL）"
+		if p.next.Revision > s.Revision && action != migrate {
+			title += fmt.Sprintf("（含 DFL r%d）", p.next.Revision)
 		}
 		if action == uninstall && slices.Contains(ids, coreID) {
 			title += "（含全部受管插件）"

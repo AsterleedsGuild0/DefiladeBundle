@@ -106,7 +106,10 @@ func TestRoundTrip(t *testing.T) {
 	for _, q := range []string{"version.dll", "BepInEx/plugins/other.dll", "report.zip", report} {
 		expect(t, root, q, "prior")
 	}
-	for _, q := range []string{"dfl", store, backupDLL} {
+	if _, e = os.Stat(gameStore(root)); !os.IsNotExist(e) {
+		t.Fatal("AppData installation still present")
+	}
+	for _, q := range []string{"dfl", ".DefiladeManager", backupDLL} {
 		if _, e = os.Stat(filepath.Join(root, q)); !os.IsNotExist(e) {
 			t.Fatalf("left %s", q)
 		}
@@ -130,7 +133,7 @@ func TestCancelAndRecover(t *testing.T) {
 	}
 	j, e := p.prepare()
 	must(t, e)
-	must(t, saveJSON(filepath.Join(root, journalFile), j))
+	must(t, saveJSON(filepath.Join(gameStore(root), journalFile), j))
 	for _, c := range j.Changes {
 		must(t, replace(root, c, p.payload[c.Path]))
 	}
@@ -149,7 +152,7 @@ func TestProtectChangedLoader(t *testing.T) {
 	}
 	expect(t, root, dll, "steam")
 	writeFile(t, root, dll, "loader")
-	writeFile(t, root, blobs+s.Files[dll].Original, "bad")
+	writeFile(t, gameStore(root), blobs+s.Files[dll].Original, "bad")
 	if newPlan(s).drop([]string{coreID}, true) == nil {
 		t.Fatal("accepted corrupt backup")
 	}

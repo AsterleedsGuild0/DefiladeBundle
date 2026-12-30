@@ -209,9 +209,12 @@ func (p *plan) drop(ids []string, configs bool) error {
 	return nil
 }
 func integrity(s state) error {
+	return integrityAt(s, gameStore(s.Root))
+}
+func integrityAt(s state, dir string) error {
 	for _, f := range s.Files {
 		if f.Original != "" {
-			if _, e := verified(s.Root, f.Original); e != nil {
+			if _, e := verifiedAt(dir, f.Original); e != nil {
 				return e
 			}
 		}
@@ -271,7 +274,7 @@ func (n *network) build(ctx context.Context, s state, action string, ids []strin
 	if d.API != 2 {
 		return nil, errors.New("DFL 清单不可用")
 	}
-	if s.Revision == 0 || slices.Contains(ids, coreID) {
+	if s.Revision == 0 || slices.Contains(ids, coreID) || action == install && d.hasUpdate(s.Revision) {
 		if s.Revision > 0 {
 			if e := checkPlugins(s); e != nil {
 				return nil, e

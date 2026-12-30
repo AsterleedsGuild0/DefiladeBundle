@@ -40,6 +40,9 @@ type settings struct {
 	NetworkVersion                    int
 	Timings                           map[string]measurement
 }
+
+func (c settings) secretKey() string { return "proxy-" + digest([]byte(c.Proxy+"\x00"+c.User)) }
+
 type network struct {
 	cfg      settings
 	client   *http.Client

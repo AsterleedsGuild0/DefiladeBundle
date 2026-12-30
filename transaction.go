@@ -14,10 +14,9 @@ import (
 	"strings"
 )
 
-const store = ".DefiladeManager/"
-const stateFile = store + "state.json"
-const journalFile = store + "pending.json"
-const blobs = store + "backups/"
+const stateFile = "state.json"
+const journalFile = "pending.json"
+const blobs = "backups/"
 const coreID = "dfl"
 
 type component struct{ Name, Source, Version string }
@@ -72,7 +71,10 @@ func managedDir(d string) bool {
 	return safePath(d) && len(s) >= 3 && s[0] == "dfl" && s[1] == "plugins" && validID(s[2])
 }
 func readState(root string) (state, error) {
-	p, e := checked(root, stateFile)
+	return readStateAt(root, gameStore(root))
+}
+func readStateAt(root, dir string) (state, error) {
+	p, e := checked(dir, stateFile)
 	if e != nil {
 		return state{}, e
 	}
@@ -138,14 +140,17 @@ func (p *plan) preview() string {
 	}
 	return p.next.Root + "\n" + strings.Join(lines, "\n")
 }
-func blob(root, h string) (string, error) {
+func blob(dir, h string) (string, error) {
 	if !validHash(h) {
 		return "", errors.New("备份摘要无效")
 	}
-	return checked(root, blobs+h)
+	return checked(dir, blobs+h)
 }
 func verified(root, h string) (string, error) {
-	f, e := blob(root, h)
+	return verifiedAt(gameStore(root), h)
+}
+func verifiedAt(dir, h string) (string, error) {
+	f, e := blob(dir, h)
 	if e != nil {
 		return "", e
 	}
@@ -167,7 +172,7 @@ func (p *plan) prepare() (journal, error) {
 			}
 		}
 	}
-	var needed uint64
+	var needed, backupSpace uint64
 	for _, c := range p.changes {
 		got, e := current(root, c.Path)
 		if e != nil {
@@ -181,7 +186,7 @@ func (p *plan) prepare() (journal, error) {
 			if e != nil {
 				return j, e
 			}
-			needed += uint64(st.Size())
+			backupSpace += uint64(st.Size())
 		}
 		needed += uint64(len(p.payload[c.Path]))
 		j.Changes = append(j.Changes, c)
@@ -204,15 +209,30 @@ func (p *plan) prepare() (journal, error) {
 		}
 	}
 	for _, b := range p.originals {
-		needed += uint64(len(b))
+		backupSpace += uint64(len(b))
 	}
-	var free uint64
-	ptr, _ := windows.UTF16PtrFromString(root)
-	if e := windows.GetDiskFreeSpaceEx(ptr, &free, nil, nil); e != nil {
-		return j, e
+	dir := gameStore(root)
+	if _, err := checked(dir, stateFile); err != nil {
+		return j, err
 	}
-	if free < needed+1<<20 {
-		return j, errors.New("游戏磁盘空间不足")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return j, err
+	}
+	if strings.EqualFold(filepath.VolumeName(dir), filepath.VolumeName(root)) {
+		needed += backupSpace
+	}
+	for base, size := range map[string]uint64{root: needed, dir: backupSpace} {
+		var free uint64
+		ptr, err := windows.UTF16PtrFromString(base)
+		if err != nil {
+			return j, err
+		}
+		if err = windows.GetDiskFreeSpaceEx(ptr, &free, nil, nil); err != nil {
+			return j, err
+		}
+		if free < size+1<<20 {
+			return j, fmt.Errorf("磁盘空间不足：%s", base)
+		}
 	}
 	slices.SortFunc(j.Changes, func(a, b change) int {
 		if a.Path == b.Path {
@@ -227,7 +247,7 @@ func (p *plan) prepare() (journal, error) {
 		return strings.Compare(a.Path, b.Path)
 	})
 	for h, b := range p.originals {
-		dst, e := blob(root, h)
+		dst, e := blob(dir, h)
 		if e != nil {
 			return j, e
 		}
@@ -242,7 +262,7 @@ func (p *plan) prepare() (journal, error) {
 		if c.Before == "" {
 			continue
 		}
-		dst, e := blob(root, c.Before)
+		dst, e := blob(dir, c.Before)
 		if e != nil {
 			return j, e
 		}
@@ -298,7 +318,7 @@ func replace(root string, c change, data []byte) error {
 	return nil
 }
 func finish(root string, j journal, s state) error {
-	if j.Root != root || j.Generation == 0 || j.Generation != s.Generation && j.Generation != s.Generation+1 {
+	if !strings.EqualFold(j.Root, root) || j.Generation == 0 || j.Generation != s.Generation && j.Generation != s.Generation+1 {
 		return errors.New("事务与安装记录不匹配")
 	}
 	dirs := j.Created
@@ -326,13 +346,14 @@ func finish(root string, j journal, s state) error {
 			return err
 		}
 	}
-	if e := os.Remove(filepath.Join(root, journalFile)); e != nil {
+	if e := os.Remove(filepath.Join(gameStore(root), journalFile)); e != nil {
 		return e
 	}
 	return collect(s)
 }
 func collect(s state) error {
-	dir, e := checked(s.Root, strings.TrimSuffix(blobs, "/"))
+	base := gameStore(s.Root)
+	dir, e := checked(base, strings.TrimSuffix(blobs, "/"))
 	if e != nil {
 		return e
 	}
@@ -340,14 +361,11 @@ func collect(s state) error {
 	if e != nil && !os.IsNotExist(e) {
 		return e
 	}
-	keep := map[string]bool{}
-	for _, f := range s.Files {
-		keep[f.Original] = true
-	}
+	keep := originals(s)
 	for _, entry := range entries {
 		h := entry.Name()
 		if validHash(h) && !keep[h] {
-			if f, e := verified(s.Root, h); e == nil {
+			if f, e := verifiedAt(base, h); e == nil {
 				if e = os.Remove(f); e != nil {
 					return e
 				}
@@ -355,11 +373,13 @@ func collect(s state) error {
 		}
 	}
 	if len(s.Files) == 0 && len(s.Components) == 0 {
-		if e := os.Remove(filepath.Join(s.Root, stateFile)); e != nil && !os.IsNotExist(e) {
+		if e := os.Remove(filepath.Join(base, stateFile)); e != nil && !os.IsNotExist(e) {
 			return e
 		}
-		os.Remove(dir)
-		os.Remove(filepath.Join(s.Root, store))
+		if e := removeEmpty(base, "backups"); e != nil {
+			return e
+		}
+		return removeEmpty(filepath.Dir(base), filepath.Base(base))
 	}
 	return nil
 }
@@ -378,7 +398,7 @@ func withLock(root string, fn func() error) error {
 	return fn()
 }
 func pending(root string) bool {
-	_, e := os.Lstat(filepath.Join(root, journalFile))
+	_, e := os.Lstat(filepath.Join(gameStore(root), journalFile))
 	return !os.IsNotExist(e)
 }
 func recoverPlan(root string) error {
@@ -387,7 +407,7 @@ func recoverPlan(root string) error {
 		if e != nil {
 			return e
 		}
-		f, e := checked(root, journalFile)
+		f, e := checked(gameStore(root), journalFile)
 		if e != nil {
 			return e
 		}
@@ -411,7 +431,8 @@ func (p *plan) commit(ctx context.Context, progress func(string, float64)) error
 		if s.Generation != p.old.Generation || pending(root) {
 			return errors.New("目录状态已变更，请先恢复或刷新")
 		}
-		file, e := checked(root, journalFile)
+		dir := gameStore(root)
+		file, e := checked(dir, journalFile)
 		if e != nil {
 			return e
 		}
@@ -435,7 +456,7 @@ func (p *plan) commit(ctx context.Context, progress func(string, float64)) error
 			e = ctx.Err()
 		}
 		if e == nil {
-			e = saveJSON(filepath.Join(root, stateFile), p.next)
+			e = saveJSON(filepath.Join(dir, stateFile), p.next)
 		}
 		if e != nil {
 			return errors.Join(e, finish(root, j, s))
