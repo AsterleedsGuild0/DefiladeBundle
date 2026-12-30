@@ -104,8 +104,8 @@ func systemProxy(r *http.Request) (*url.URL, error) {
 	return proxyRule(r.URL, windows.UTF16PtrToString(cfg.Proxy), windows.UTF16PtrToString(cfg.Bypass))
 }
 func httpClient(c settings) (*http.Client, error) {
-	dial := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
-	tr := &http.Transport{DialContext: dial.DialContext, ResponseHeaderTimeout: 18 * time.Second, TLSHandshakeTimeout: 12 * time.Second, IdleConnTimeout: 30 * time.Second, MaxConnsPerHost: 3, ForceAttemptHTTP2: true}
+	dial := &net.Dialer{Timeout: c.timeout(), KeepAlive: 30 * time.Second}
+	tr := &http.Transport{DialContext: dial.DialContext, ResponseHeaderTimeout: c.timeout(), TLSHandshakeTimeout: c.timeout(), IdleConnTimeout: 30 * time.Second, MaxConnsPerHost: 3, ForceAttemptHTTP2: true}
 	switch c.Mode {
 	case system:
 		tr.Proxy = systemProxy
@@ -151,7 +151,7 @@ func httpClient(c settings) (*http.Client, error) {
 	default:
 		return nil, errors.New("代理模式无效")
 	}
-	return &http.Client{Transport: tr, Timeout: 3 * time.Minute, CheckRedirect: func(r *http.Request, via []*http.Request) error {
+	return &http.Client{Transport: tr, Timeout: c.timeout(), CheckRedirect: func(r *http.Request, via []*http.Request) error {
 		if len(via) >= 8 || !secureURL(r.URL.String()) {
 			return errors.New("不安全的重定向")
 		}

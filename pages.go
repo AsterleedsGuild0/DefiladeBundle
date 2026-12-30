@@ -11,7 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 )
 
 func (a *desktop) plugins() []string {
@@ -30,7 +32,9 @@ func (a *desktop) loaderPage() {
 		row(func() {
 			ui.Text("加载配置").Style(strong)
 			ui.Spacer()
-			a.button("仅 DFL", func() { a.action(switchMode, coreID) })
+			if !a.local.SENeedsOriginal {
+				a.button("仅 DFL", func() { a.action(switchMode, coreID) })
+			}
 			a.button("仅 DefiladeSE", func() { a.action(switchMode, seCore) })
 			a.button("同时启用", func() { a.action(switchMode, coreID, seCore) })
 		})
@@ -79,22 +83,31 @@ func (a *desktop) loaderPage() {
 			ui.Spacer()
 			if hasSE {
 				badge(a.local.Components[seCore].Version, green, greenTint)
+			} else if ext, ok := a.manual[seCore]; ok {
+				badge("手动安装 "+ext.Version, blue, blueTint)
 			}
 			a.button("获取安装包", func() { mygo.Shell.OpenExternal("https://www.nexusmods.com/defilade/mods/3?tab=files") })
 		})
-		if a.local.Root != "" {
+		if _, manual := a.manual[seCore]; manual {
+			ui.Text("仅识别现有文件，不接管原版 DLL 备份、启停或卸载。").Style(muted)
+		} else if a.local.Root != "" {
 			row(func() {
 				ui.PrimaryButton("从 ZIP 安装 / 更新").Disabled(a.busy).OnClick(func() { a.action(localImport) })
 				a.button("导入目录", func() { a.action(localImport, "目录") })
 				if hasSE {
 					a.button("完整性检查", func() { a.action("完整性检查") })
 					a.button("修复 SE", func() { a.action(repair, seCore) })
-					a.toggleButton(seCore)
-					a.button("卸载 SE", func() { a.action(uninstall, seCore) })
+					if !a.local.SENeedsOriginal {
+						a.toggleButton(seCore)
+						a.button("卸载 SE", func() { a.action(uninstall, seCore) })
+					}
 				}
 			})
 		}
 		if hasSE {
+			if a.local.SENeedsOriginal {
+				ui.Text(errSEBackup.Error()).Style(muted)
+			}
 			fold("DefiladeSE 依赖与文件", func() {
 				for _, id := range a.plugins() {
 					if isSE(id) {
@@ -209,9 +222,16 @@ func (a *desktop) review(r *confirmation) {
 	})
 }
 func (a *desktop) networkPage() {
+	timeout := ui.NewSignal(strconv.Itoa(int(a.cfg.timeout() / time.Second)))
 	mode, addr, user, password, strategy := ui.NewSignal(a.cfg.Mode), ui.NewSignal(a.cfg.Proxy), ui.NewSignal(a.cfg.User), ui.NewSignal(a.cfg.Password), ui.NewSignal(a.cfg.Strategy)
 	save := func() bool {
 		c := a.cfg
+		seconds, err := strconv.Atoi(strings.TrimSpace(timeout.Peek()))
+		if err != nil || seconds < 1 || seconds > 600 {
+			a.notify("请求超时须为 1–600 秒的整数")
+			return false
+		}
+		c.TimeoutSeconds = seconds
 		c.Mode = mode.Peek()
 		c.Proxy = strings.TrimSpace(addr.Peek())
 		c.User = user.Peek()
@@ -224,7 +244,7 @@ func (a *desktop) networkPage() {
 		}
 		cl.CloseIdleConnections()
 		changed := c.Password != a.cfg.Password || c.secretKey() != a.cfg.secretKey()
-		if c.Mode != a.cfg.Mode || c.Proxy != a.cfg.Proxy {
+		if c.Mode != a.cfg.Mode || c.Proxy != a.cfg.Proxy || c.TimeoutSeconds != a.cfg.TimeoutSeconds {
 			c.Timings = nil
 		}
 		if !a.save(c) {
@@ -257,6 +277,11 @@ func (a *desktop) networkPage() {
 				ui.TextInput(user).Placeholder("用户名（可选）").Style(s.Grow(1))
 				ui.TextInput(password).Password(true).Placeholder("密码").Style(s.Grow(1))
 			})
+		})
+		row(func() {
+			ui.Text("请求超时（秒）").Style(strong)
+			ui.Spacer()
+			ui.TextInput(timeout).Placeholder("1–600").Style(s.Width(190))
 		})
 		row(func() {
 			ui.Text("GitHub 下载线路").Style(strong)
@@ -356,6 +381,7 @@ func (a *desktop) refreshMirrors() {
 func (a *desktop) sources() {
 	list := a.cfg.Sources
 	input := ui.NewSignal("")
+	alias := ui.NewSignal("")
 	edit := -1
 	save := func(next []endpoint) {
 		c := a.cfg
@@ -368,16 +394,24 @@ func (a *desktop) sources() {
 	ui.Row().Style(card).Children(func() {
 		tile(pages[3], blue, blueTint)
 		ui.Column().Style(s.Gap(5)).Children(func() {
-			ui.Text("官方数据源").Style(strong)
+			ui.Text("内置数据源").Style(strong)
 			ui.Text("多人扩容、性能优化、战报分析").Style(muted)
 		})
 		ui.Spacer()
 		badge("内置  ·  3 个 MOD", blue, blueTint)
 	})
 	ui.Column().Style(card).Children(func() {
-		ui.Text("外部 MOD 数据源").Style(strong)
 		row(func() {
-			ui.TextInput(input).Placeholder("HTTPS 地址或本地 JSON 文件").Style(s.Grow(1))
+			ui.Text("第三方数据源").Style(strong)
+			ui.Spacer()
+			a.button("复制聚合源模板", func() {
+				mygo.Clipboard.WriteText(sourceTemplate)
+				a.notify("已复制 DFL 和 SE 聚合源 JSON 模板")
+			})
+		})
+		ui.TextInput(alias).Placeholder("自定义名称（可选，默认使用清单名称）")
+		row(func() {
+			ui.TextInput(input).Placeholder("GitHub 用户/仓库、HTTPS 地址或本地 JSON").Style(s.Grow(1))
 			a.button("浏览", func() {
 				paths, e := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Title: "选择 MOD 数据源 JSON"})
 				if e != nil {
@@ -387,15 +421,23 @@ func (a *desktop) sources() {
 				}
 			})
 			a.button("添加 / 保存", func() {
-				entry := endpoint{Address: strings.TrimSpace(input.Peek())}
-				if !secureURL(entry.Address) && !filepath.IsAbs(entry.Address) {
-					a.notify("请输入 HTTPS 地址或完整路径")
+				addr, err := sourceAddress(input.Peek())
+				if err != nil {
+					a.notify(err.Error())
 					return
+				}
+				entry := endpoint{Address: addr, Name: strings.TrimSpace(alias.Peek())}
+				for j, old := range list {
+					if j != edit && old.Address == addr {
+						a.notify("数据源已存在")
+						return
+					}
 				}
 				next := slices.Clone(list)
 				if edit < 0 {
 					next = append(next, entry)
 				} else {
+					entry.Disabled = next[edit].Disabled
 					next[edit] = entry
 				}
 				a.run("检查外部源", func(ctx context.Context, n *network) (func(), string, error) {
@@ -422,11 +464,14 @@ func (a *desktop) sources() {
 				title = "已停用"
 				toggle = "启用"
 			}
+			if entry.Name != "" && !strings.HasPrefix(title, entry.Name) {
+				title = entry.Name + " · " + title
+			}
 			ui.Text(title).Style(strong)
 			ui.Text(entry.Address).Style(muted)
 			row(func() {
 				a.button(toggle, func() { next := slices.Clone(list); next[i].Disabled = !entry.Disabled; save(next) })
-				a.button("编辑", func() { edit = i; input.Set(entry.Address) })
+				a.button("编辑", func() { edit = i; input.Set(entry.Address); alias.Set(entry.Name) })
 				a.button("删除", func() { save(slices.Delete(slices.Clone(list), i, i+1)) })
 				if i > 0 {
 					a.button("上移", func() { next := slices.Clone(list); next[i], next[i-1] = next[i-1], next[i]; save(next) })
@@ -434,7 +479,7 @@ func (a *desktop) sources() {
 				a.button("测试", func() {
 					a.run("测试数据源", func(ctx context.Context, n *network) (func(), string, error) {
 						src, e := n.source(ctx, entry.Address)
-						return nil, fmt.Sprintf("%s · %d 个 MOD", src.Name, len(src.Mods)), e
+						return nil, src.summary(), e
 					})
 				})
 			})

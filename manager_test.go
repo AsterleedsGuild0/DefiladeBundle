@@ -135,7 +135,7 @@ func TestCancelAndRecover(t *testing.T) {
 	must(t, e)
 	must(t, saveJSON(filepath.Join(gameStore(root), journalFile), j))
 	for _, c := range j.Changes {
-		must(t, replace(root, c, p.payload[c.Path]))
+		must(t, replace(p.old, c, p.payload[c.Path]))
 	}
 	must(t, recoverPlan(root))
 	expect(t, root, dll, "original")

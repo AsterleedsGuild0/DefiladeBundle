@@ -154,6 +154,8 @@ func (a *desktop) directory() {
 					badge("DefiladeSE 已停用", amber, amberTint)
 				} else if a.local.Components[seCore].Version != "" {
 					badge("DefiladeSE 已安装", green, greenTint)
+				} else if _, ok := a.manual[seCore]; ok {
+					badge("DefiladeSE 手动安装", blue, blueTint)
 				}
 			}
 			if a.local.Root != "" {
@@ -180,12 +182,19 @@ const allLoaders = "全部加载器"
 
 func (a *desktop) mods() {
 	rows := maps.Clone(a.items)
+	for id, ext := range a.manual {
+		if id != seCore {
+			rows[id] = item{Mod: mod{ID: id, Name: ext.Name}, Origin: ext.Description}
+		}
+	}
 	for id, c := range a.local.Components {
 		if isCore(id) {
 			continue
 		}
 		if c.Source == localSource {
 			rows[id] = item{Mod: mod{ID: id, Name: c.Name}, Origin: localSource}
+		} else if _, ok := rows[id]; !ok && c.Source == adoptedSource {
+			rows[id] = item{Mod: mod{ID: id, Name: c.Name}, Origin: adoptedSource}
 		} else if _, ok := rows[id]; !ok {
 			rows[id] = item{Mod: mod{ID: id, Name: c.Name}, Origin: "源不可用", Err: "仅可卸载"}
 		}
@@ -209,7 +218,9 @@ func (a *desktop) mods() {
 		if a.picks[id] == nil {
 			a.picks[id] = ui.NewSignal(false)
 		}
-		if c, ok := a.local.Components[id]; ok {
+		if _, manual := a.manual[id]; manual {
+			status[id] = "已安装"
+		} else if c, ok := a.local.Components[id]; ok {
 			status[id] = "已安装"
 			if newer(rows[id].Latest.Version, c.Version) {
 				status[id] = "可更新"
@@ -242,7 +253,7 @@ func (a *desktop) mods() {
 	})
 	ui.Dynamic(func() {
 		q, filter, loader := strings.ToLower(a.query.Get()), a.filter.Get(), a.loaderFilter.Get()
-		var visible []string
+		var visible, selectable []string
 		for _, id := range ids {
 			it := rows[id]
 			if loader != allLoaders && frameworkName(id) != loader ||
@@ -253,10 +264,13 @@ func (a *desktop) mods() {
 				continue
 			}
 			visible = append(visible, id)
+			if _, manual := a.manual[id]; !manual {
+				selectable = append(selectable, id)
+			}
 		}
 		selected := func() []string {
 			var chosen []string
-			for _, id := range visible {
+			for _, id := range selectable {
 				if a.picks[id].Get() {
 					chosen = append(chosen, id)
 				}
@@ -272,14 +286,21 @@ func (a *desktop) mods() {
 			}
 		})
 		ui.Divider()
+		if len(selectable) == 0 && len(visible) > 0 {
+			ui.Text("手动安装的 MOD 仅供查看，不参与批量操作。").Style(muted)
+			return
+		}
 		row(func() {
-			ui.Button("全选可见项").Style(flat).OnClick(func() {
-				all := len(selected()) != len(visible)
-				for _, id := range visible {
+			ui.Button("全选可见项").Style(flat).Disabled(len(selectable) == 0).OnClick(func() {
+				all := len(selected()) != len(selectable)
+				for _, id := range selectable {
 					a.picks[id].Set(all)
 				}
 			})
-			ui.Text(func() string { return fmt.Sprintf("已选 %d / %d", len(selected()), len(visible)) }).Style(muted)
+			ui.Text(func() string { return fmt.Sprintf("已选 %d / %d", len(selected()), len(selectable)) }).Style(muted)
+			if n := len(visible) - len(selectable); n > 0 {
+				ui.Text(fmt.Sprintf("只读 %d", n)).Style(muted)
+			}
 			ui.Spacer()
 			disabled := func() bool { return a.busy.Get() || len(selected()) == 0 || a.local.Root == "" }
 			ui.Button("卸载所选").Style(s.TextColor(red)).Disabled(disabled).OnClick(func() { a.action(uninstall, selected()...) })
@@ -290,7 +311,14 @@ func (a *desktop) mods() {
 func (a *desktop) modCard(it item, status string) {
 	id := it.Mod.ID
 	c, installed := a.local.Components[id]
+	ext, manual := a.manual[id]
 	desc := it.Origin
+	if it.Mod.Description != "" {
+		desc += " · " + it.Mod.Description
+	}
+	if it.Mod.Author != "" {
+		desc = it.Mod.Author + " · " + desc
+	}
 	fg, bg := blue, blueTint
 	switch id {
 	case "dynamic_teams":
@@ -302,8 +330,11 @@ func (a *desktop) modCard(it item, status string) {
 		desc = "记录战斗数据，查看战报"
 		fg, bg = green, greenTint
 	}
-	if installed {
+	if installed || manual {
 		meta := a.local.Details[id]
+		if manual {
+			meta = ext.modDetails
+		}
 		if meta.Description != "" {
 			desc = meta.Description
 		}
@@ -315,6 +346,9 @@ func (a *desktop) modCard(it item, status string) {
 		}
 	}
 	v := it.Latest.Version
+	if manual {
+		v = ext.Version
+	}
 	if installed {
 		v = c.Version
 		if status == "可更新" {
@@ -327,6 +361,9 @@ func (a *desktop) modCard(it item, status string) {
 	if strings.Contains(it.Latest.Version, "-") {
 		desc += " · 预发布"
 	}
+	if installed && c.Source == adoptedSource && desc != adoptedSource {
+		desc = adoptedSource + " · " + desc
+	}
 	desc = frameworkName(id) + " · " + desc
 	pick := a.picks[id]
 	ui.Row().Style(card, s.Padding(15, 14), s.Gap(12), s.Dynamic(func() s.Attr {
@@ -335,13 +372,37 @@ func (a *desktop) modCard(it item, status string) {
 		}
 		return s.Attr{}
 	})).Children(func() {
-		ui.Checkbox(pick, "").Label(it.Mod.Name)
+		ui.Checkbox(pick, "").Label(it.Mod.Name).Disabled(manual)
 		tile(id, fg, bg)
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).OnClick(func() { pick.Set(!pick.Peek()) }).Children(func() {
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).OnClick(func() {
+			if !manual {
+				pick.Set(!pick.Peek())
+			}
+		}).Children(func() {
 			ui.Text(it.Mod.Name).Style(strong, s.SingleLine(true))
 			ui.Text(desc).Style(muted, s.SingleLine(true)).Tooltip(desc)
 		})
 		ui.Text(v).Style(muted, s.MaxLines(2), s.MaxWidth(140))
+		if manual {
+			badge("手动安装", blue, blueTint)
+			ui.Button("打开目录").Disabled(a.busy).OnClick(func() {
+				dir, e := checked(ext.root, ext.rel)
+				if e == nil {
+					var st os.FileInfo
+					st, e = os.Stat(dir)
+					if e == nil && !st.IsDir() {
+						e = errors.New("插件目录已变化，请重新检查")
+					}
+					if e == nil {
+						e = mygo.Shell.OpenPath(dir)
+					}
+				}
+				if e != nil {
+					a.notify(e.Error())
+				}
+			})
+			return
+		}
 		switch status {
 		case "可更新":
 			badge(status, amber, amberTint)
@@ -371,12 +432,15 @@ func (a *desktop) modCard(it item, status string) {
 					}
 				})
 			}
+			if it.Mod.Homepage != "" {
+				m.Item("模组主页").OnClick(func() { mygo.Shell.OpenExternal(it.Mod.Homepage) })
+			}
 			if it.Mod.Provider == "github" {
 				m.Item("项目与更新记录").OnClick(func() { mygo.Shell.OpenExternal("https://github.com/" + it.Mod.Repo + "/releases") })
 			}
 			if installed {
 				m.Item("打开插件目录").OnClick(func() {
-					p, e := checked(a.local.Root, pluginDir(id))
+					p, e := checked(a.local.target(id, pluginDir(id)))
 					if e == nil {
 						mygo.Shell.OpenPath(p)
 					}

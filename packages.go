@@ -135,18 +135,18 @@ func readPackages(ctx context.Context, src string) ([]bundle, error) {
 	return result, nil
 }
 
-func parsePlugin(name, base string, files map[string][]byte) (bundle, error) {
-	var m struct {
-		ID, Name, Version, Author, Description, Patches string
-		API                                             int
-		Entry                                           *string
-		Packs, Depends                                  []string
+type pluginManifest struct {
+	ID, Name, Version, Author, Description, Patches string
+	API                                             int
+	Entry                                           *string
+	Packs, Depends                                  []string
+}
+
+func decodeManifest(data []byte, base string, se bool) (pluginManifest, error) {
+	var m pluginManifest
+	if err := json.Unmarshal(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), &m); err != nil {
+		return m, err
 	}
-	var b bundle
-	if json.Unmarshal(bytes.TrimPrefix(files[name], []byte("\xef\xbb\xbf")), &m) != nil {
-		return b, fmt.Errorf("清单无效：%s", name)
-	}
-	se := path.Base(name) == "mod.json"
 	if se && m.Version == "" {
 		m.Version = "0.1.0"
 	}
@@ -155,6 +155,16 @@ func parsePlugin(name, base string, files map[string][]byte) (bundle, error) {
 	}
 	if m.Name == "" {
 		m.Name = m.ID
+	}
+	return m, nil
+}
+
+func parsePlugin(name, base string, files map[string][]byte) (bundle, error) {
+	var b bundle
+	se := path.Base(name) == "mod.json"
+	m, err := decodeManifest(files[name], base, se)
+	if err != nil {
+		return b, fmt.Errorf("清单无效：%s", name)
 	}
 	b.component = component{m.Name, localSource, "v" + strings.TrimPrefix(m.Version, "v")}
 	b.details = modDetails{Author: m.Author, Description: m.Description}
@@ -183,7 +193,7 @@ func parsePlugin(name, base string, files map[string][]byte) (bundle, error) {
 			return b, fmt.Errorf("%s 未声明入口或资源", m.ID)
 		}
 		for _, ref := range refs {
-			if !safePath(ref) || len(files[base+ref]) == 0 || personal(pluginDir(b.id)+"/"+ref) {
+			if !safePath(ref) || len(files[base+ref]) == 0 || protectedSE(pluginDir(b.id)+"/"+ref) {
 				return b, fmt.Errorf("%s 入口或资源无效：%s", m.ID, ref)
 			}
 		}
@@ -194,7 +204,7 @@ func parsePlugin(name, base string, files map[string][]byte) (bundle, error) {
 	b.canonical = base == prefix
 	b.files = map[string][]byte{}
 	for p, data := range files {
-		if rel, ok := strings.CutPrefix(p, base); ok && allowed(b.id, prefix+rel) {
+		if rel, ok := strings.CutPrefix(p, base); ok && allowed(b.id, prefix+rel) && (!se || !protectedSE(prefix+rel)) {
 			b.files[prefix+rel] = data
 		}
 	}

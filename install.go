@@ -46,7 +46,7 @@ func (p *plan) change(name string, f owned, now, after string, data []byte) erro
 }
 func (p *plan) remove(name string, configs bool) error {
 	f := p.old.Files[name]
-	now, e := current(p.old.Root, name)
+	now, e := current(p.old.target(f.ID, name))
 	if e != nil {
 		return e
 	}
@@ -77,7 +77,7 @@ func (p *plan) put(id string, c component, files map[string][]byte, fix bool) er
 		if !allowed(id, name) {
 			return fmt.Errorf("不允许的文件：%s", name)
 		}
-		now, e := current(p.old.Root, name)
+		now, e := current(p.old.target(id, name))
 		if e != nil {
 			return e
 		}
@@ -95,6 +95,12 @@ func (p *plan) put(id string, c component, files map[string][]byte, fix bool) er
 			return fmt.Errorf("文件已更改：%s", name)
 		}
 		if !tracked {
+			if now != "" && p.old.Components[id].Source == adoptedSource && now == digest(data) {
+				// An exact match in a supplied package establishes file ownership.
+				old = owned{ID: id, Hash: now}
+				p.next.Files[name] = old
+				continue
+			}
 			if now != "" && name != dll && name != report && name != seDLL {
 				return fmt.Errorf("存在未接管文件：%s", name)
 			}
@@ -204,6 +210,9 @@ func (p *plan) drop(ids []string, configs bool) error {
 		p.next.Revision = 0
 	}
 	if slices.Contains(ids, seCore) {
+		if p.old.SENeedsOriginal {
+			return errSEBackup
+		}
 		if e := checkSEPlugins(p.old); e != nil {
 			return e
 		}
@@ -235,8 +244,8 @@ func integrityAt(s state, dir string) error {
 }
 func integrityWithoutBackup(s state) error {
 	var bad []string
-	for name := range s.Files {
-		h, e := current(s.Root, name)
+	for name, f := range s.Files {
+		h, e := current(s.target(f.ID, name))
 		if e != nil {
 			return e
 		}
@@ -323,11 +332,14 @@ func (n *network) build(ctx context.Context, s state, action string, ids []strin
 				continue
 			}
 			it, ok := items[id]
+			if !ok && s.Components[id].Source == adoptedSource {
+				continue
+			}
 			if !ok || it.Err != "" || it.Latest.URL == "" {
 				return nil, fmt.Errorf("%s 暂不可安装：%s", rawID(id), it.Err)
 			}
 			if old, installed := s.Components[id]; installed {
-				if old.Source != it.Mod.Source {
+				if old.Source != it.Mod.Source && old.Source != adoptedSource {
 					return nil, fmt.Errorf("%s 来源冲突，请先卸载", rawID(id))
 				}
 				if !newer(it.Latest.Version, old.Version) {

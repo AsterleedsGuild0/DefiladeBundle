@@ -38,6 +38,7 @@ type settings struct {
 	Theme                             string
 	CheckUpdates                      bool
 	NetworkVersion                    int
+	TimeoutSeconds                    int
 	Timings                           map[string]measurement
 }
 
@@ -83,7 +84,17 @@ func parseMirrors(b []byte) ([]endpoint, error) {
 	}
 	return out, nil
 }
+
+const defaultTimeout = 10
+
+func (c settings) timeout() time.Duration {
+	if c.TimeoutSeconds < 1 || c.TimeoutSeconds > 600 {
+		return defaultTimeout * time.Second
+	}
+	return time.Duration(c.TimeoutSeconds) * time.Second
+}
 func normalize(c *settings) {
+	c.TimeoutSeconds = int(c.timeout() / time.Second)
 	if c.NetworkVersion == 0 {
 		if c.Mode != custom {
 			c.Mode = direct
@@ -190,8 +201,6 @@ func (n *network) metadata(ctx context.Context, addr string) ([]byte, error) {
 	if loadJSON(path, &prev) == nil && prev.ETag != "" {
 		h.Set("If-None-Match", prev.ETag)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
-	defer cancel()
 	r, e := n.get(ctx, addr, h)
 	if e != nil {
 		return nil, e
@@ -254,8 +263,6 @@ func (n *network) transfer(ctx context.Context, addr, dst string, a candidate) e
 		h.Set("Range", fmt.Sprintf("bytes=%d-", offset))
 		h.Set("If-Range", string(tag))
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	r, e := n.get(ctx, addr, h)
 	if e != nil {
 		if offset > 0 {
@@ -300,12 +307,9 @@ func (n *network) transfer(ctx context.Context, addr, dst string, a candidate) e
 	start := time.Now()
 	initial := offset
 	u, _ := url.Parse(addr)
-	timer := time.AfterFunc(20*time.Second, cancel)
-	defer timer.Stop()
 	for {
 		count, err := r.Body.Read(buf)
 		if count > 0 {
-			timer.Reset(20 * time.Second)
 			offset += int64(count)
 			if offset > limit || a.Size > 0 && offset > a.Size {
 				return badHash
@@ -348,8 +352,6 @@ type measurement struct {
 }
 
 func (n *network) probe(ctx context.Context, m endpoint, a candidate) (int64, error) {
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	defer cancel()
 	start := time.Now()
 	r, e := n.get(ctx, m.Address+a.URL, nil)
 	if e != nil {

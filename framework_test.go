@@ -27,6 +27,45 @@ func doAction(t *testing.T, s state, action string, ids ...string) state {
 	must(t, e)
 	return applyPlan(t, p)
 }
+func TestManualSEInventory(t *testing.T) {
+	root, user := seFixture(t, "1.3.2"), t.TempDir()
+	writeFile(t, root, "mods/zombie_mode/mod.json", `{"id":"zombie_mode","name":"Low Tide","version":"0.60.0","entry":"boot.gd"}`)
+	writeFile(t, root, "mods/zombie_mode/saves/slot", "save")
+	writeFile(t, root, "mods/bad/mod.json", "{")
+	writeFile(t, root, "mods/wrapper/second/managed/mod.json", `{"id":"managed"}`)
+	writeFile(t, user, "mods/old/mod.json", `{"id":"zombie_mode","version":"0.10.0"}`)
+	writeFile(t, user, "mods/wrapper/extra/mod.json", "\xef\xbb\xbf"+`{"name":"Extra"}`)
+	must(t, os.Remove(filepath.Join(root, "mods/example_tactical_tweaks/mod.json")))
+	s := empty(root)
+	s.Components[seCore+"managed"] = component{"Managed", localSource, "v1.0.0"}
+	a := newDesktop(defaultSettings())
+	a.local = s
+	a.manual = findExternal(s, user)
+	if len(a.manual) != 3 || a.manual[seCore].Version != "v1.3.2" || a.manual[seCore+"extra"].rel != "mods/wrapper/extra" || a.manual[seCore+"zombie_mode"].Version != "v0.60.0" {
+		t.Fatal(a.manual)
+	}
+	a.loaderFilter.Set("DefiladeSE")
+	a.filter.Set("已安装")
+	tt := ui.NewTester(a.view, 1060, 720)
+	must(t, tt.Click("全选可见项"))
+	if !tt.HasText("Low Tide") || !tt.HasText("手动安装") || !tt.HasText("已选 1 / 1") || len(a.plugins()) != 1 {
+		t.Fatal("manual rows missing or selected for batch action")
+	}
+	a.query.Set("zombie_mode")
+	tt.Frame()
+	if !tt.HasText("Low Tide") || tt.HasText("卸载") || !tt.HasText("打开目录") {
+		t.Fatal("wrong manual row actions")
+	}
+	must(t, tt.Click(pages[1]))
+	if !tt.HasText("手动安装 v1.3.2") || tt.HasText("卸载 SE") {
+		t.Fatal("external loader taken over")
+	}
+	must(t, os.Remove(filepath.Join(root, "mods/zombie_mode/mod.json")))
+	if next := findExternal(s, user); next[seCore+"zombie_mode"].root != user {
+		t.Fatal("stale directory after rescan")
+	}
+	expect(t, root, "mods/zombie_mode/saves/slot", "save")
+}
 func TestFrameworkSwitchAndTransfer(t *testing.T) {
 	before := dataDir
 	defer func() { dataDir = before }()

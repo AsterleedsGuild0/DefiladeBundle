@@ -22,15 +22,16 @@ const coreID = "dfl"
 type component struct{ Name, Source, Version string }
 type owned struct{ ID, Hash, Original string }
 type state struct {
-	Root       string
-	Generation uint64
-	Revision   int
-	Components map[string]component
-	Disabled   map[string]bool       `json:",omitempty"`
-	Details    map[string]modDetails `json:",omitempty"`
-	Files      map[string]owned
-	Dirs       map[string]bool
-	Migrated   bool
+	Root            string
+	Generation      uint64
+	Revision        int
+	SENeedsOriginal bool `json:",omitempty"`
+	Components      map[string]component
+	Disabled        map[string]bool       `json:",omitempty"`
+	Details         map[string]modDetails `json:",omitempty"`
+	Files           map[string]owned
+	Dirs            map[string]bool
+	Migrated        bool
 }
 type change struct{ Path, ID, Before, After string }
 type journal struct {
@@ -121,6 +122,14 @@ func readStateAt(root, dir string) (state, error) {
 	if (s.Components[seCore].Version != "") != (s.Files[seDLL].ID == seCore) {
 		return state{}, errors.New("DefiladeSE 加载器记录不一致")
 	}
+	if s.SENeedsOriginal && (s.Files[seDLL].ID != seCore || s.Files[seDLL].Original != "" || s.Disabled[seCore]) {
+		return state{}, errors.New("SE 原件状态无效")
+	}
+	for id, meta := range s.Details {
+		if (meta.Directory != "" || meta.UserData) && (!isSE(id) || id == seCore || !validModDir(meta.Directory) || s.Components[id].Version == "") {
+			return state{}, errors.New("SE 模组位置无效")
+		}
+	}
 	for id := range s.Disabled {
 		if !isCore(id) || s.Components[id].Version == "" {
 			return state{}, errors.New("加载器启停记录无效")
@@ -160,7 +169,11 @@ func (p *plan) preview() string {
 		} else if c.After == p.old.Files[c.Path].Original {
 			action = "恢复"
 		}
-		lines = append(lines, action+"  "+c.Path)
+		base, rel := p.old.target(c.ID, c.Path)
+		if base != p.old.Root {
+			rel = filepath.Join(base, rel)
+		}
+		lines = append(lines, action+"  "+rel)
 	}
 	slices.Sort(lines)
 	for _, q := range p.kept {
@@ -202,7 +215,8 @@ func (p *plan) prepare() (journal, error) {
 	}
 	var needed, backupSpace uint64
 	for _, c := range p.changes {
-		got, e := current(root, c.Path)
+		base, rel := p.old.target(c.ID, c.Path)
+		got, e := current(base, rel)
 		if e != nil {
 			return j, e
 		}
@@ -210,7 +224,7 @@ func (p *plan) prepare() (journal, error) {
 			return j, fmt.Errorf("预览后文件已改变：%s", c.Path)
 		}
 		if c.Before != "" {
-			st, e := os.Stat(filepath.Join(root, c.Path))
+			st, e := os.Stat(filepath.Join(base, rel))
 			if e != nil {
 				return j, e
 			}
@@ -218,7 +232,7 @@ func (p *plan) prepare() (journal, error) {
 		}
 		needed += uint64(len(p.payload[c.Path]))
 		j.Changes = append(j.Changes, c)
-		if c.After == "" {
+		if c.After == "" || rel != c.Path || base != root {
 			continue
 		}
 		for d := path.Dir(c.Path); d != "."; d = path.Dir(d) {
@@ -301,7 +315,8 @@ func (p *plan) prepare() (journal, error) {
 		if e != nil {
 			return j, e
 		}
-		if e = copyAtomic(filepath.Join(root, c.Path), dst); e != nil {
+		base, rel := p.old.target(c.ID, c.Path)
+		if e = copyAtomic(filepath.Join(base, rel), dst); e != nil {
 			return j, e
 		}
 		if _, e = verified(root, c.Before); e != nil {
@@ -315,11 +330,12 @@ func (p *plan) prepare() (journal, error) {
 	}
 	return j, nil
 }
-func replace(root string, c change, data []byte) error {
+func replace(s state, c change, data []byte) error {
+	root, rel := s.target(c.ID, c.Path)
 	if !allowed(c.ID, c.Path) {
 		return errors.New("非法事务路径")
 	}
-	got, e := current(root, c.Path)
+	got, e := current(root, rel)
 	if e != nil {
 		return e
 	}
@@ -329,7 +345,7 @@ func replace(root string, c change, data []byte) error {
 	if got != c.Before {
 		return fmt.Errorf("外部修改冲突：%s", c.Path)
 	}
-	dst := filepath.Join(root, c.Path)
+	dst := filepath.Join(root, rel)
 	switch {
 	case c.After == "":
 		e = os.Remove(dst)
@@ -337,7 +353,7 @@ func replace(root string, c change, data []byte) error {
 		e = atomicWrite(dst, bytes.NewReader(data))
 	default:
 		var src string
-		src, e = verified(root, c.After)
+		src, e = verified(s.Root, c.After)
 		if e == nil {
 			e = copyAtomic(src, dst)
 		}
@@ -345,7 +361,7 @@ func replace(root string, c change, data []byte) error {
 	if e != nil {
 		return e
 	}
-	if got, e = current(root, c.Path); e != nil || got != c.After {
+	if got, e = current(root, rel); e != nil || got != c.After {
 		return fmt.Errorf("写入校验失败：%s", c.Path)
 	}
 	return nil
@@ -358,7 +374,7 @@ func finish(root string, j journal, s state) error {
 	if s.Generation != j.Generation {
 		for _, c := range slices.Backward(j.Changes) {
 			c.Before, c.After = c.After, c.Before
-			if e := replace(root, c, nil); e != nil {
+			if e := replace(s, c, nil); e != nil {
 				return fmt.Errorf("回滚暂停：%w", e)
 			}
 		}
@@ -481,7 +497,7 @@ func (p *plan) commit(ctx context.Context, progress func(string, float64)) error
 			if e = ctx.Err(); e != nil {
 				break
 			}
-			if e = replace(root, c, p.payload[c.Path]); e != nil {
+			if e = replace(s, c, p.payload[c.Path]); e != nil {
 				break
 			}
 		}

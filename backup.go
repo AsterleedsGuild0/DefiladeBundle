@@ -65,6 +65,11 @@ func inspectBackup(s state, d loader) backupInfo {
 		}
 		return info
 	}
+	if s.SENeedsOriginal {
+		info.Title = "DefiladeSE 缺少原版备份"
+		info.Detail = errSEBackup.Error()
+		return info
+	}
 	if e := checkSEPlugins(s); e != nil {
 		info.Title = "DefiladeSE 插件检查失败"
 		info.Detail = e.Error()
@@ -87,6 +92,7 @@ func inspectBackup(s state, d loader) backupInfo {
 	return info
 }
 func (a *desktop) inspect() {
+	a.discoverMods()
 	s, d := a.local, a.dfl
 	a.health.Set(backupInfo{Title: "正在检查备份…", Blocked: true})
 	go func() {

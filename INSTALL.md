@@ -8,13 +8,31 @@
 
 关闭游戏，在「MOD 管理」选择「导入 ZIP」或「导入目录」，可以多选。同一批次会检查依赖，确认后一起安装。只导入可信作者的文件，管理器不会执行包内的安装程序。
 
-- [DefiladeSE](https://www.nexusmods.com/defilade/mods/3?tab=files)：下载 Windows 版，选择包含 `libsentry.windows.release.x86_64.dll` 和 `mods/DefiladeSE/` 的包。不会安装随包示例。若曾手动安装，请先备份存档、移走手动安装的框架和插件，恢复原版 Sentry DLL。管理器备份的是安装前的文件，不能判断它是否为 Steam 原版。
+- [DefiladeSE](https://www.nexusmods.com/defilade/mods/3?tab=files)：下载 Windows 版，选择包含 `libsentry.windows.release.x86_64.dll` 和 `mods/DefiladeSE/` 的包。不会安装随包示例。已手动安装的用户无需重装。
 - [Low Tide](https://www.nexusmods.com/defilade/mods/338?tab=files)：按作者要求选择 DefiladeSE 1.3.2 或更高版本。可与加载器一起导入，或单独选择包含 `mod.json` 的 `zombie_mode` 目录。更新时重新导入新版包。`saves/` 和运行时生成的文件不会随插件删除。
 - DFL 插件需要 API 2 的 `plugin.json` 和 `main.gd`，附带配置或战报页面的插件请选择完整发布包。在线源与本地导入之间切换前先卸载原插件。
 - 在「加载器与依赖」切换启用状态只替换对应的 DLL，不删除插件。卸载某一加载器会同时移除依赖它的受管插件。DefiladeSE 可从备份离线修复；更新请重新导入安装包。
-- JSON 数据源仍使用 `schemaVersion: 1`。DFL 插件保留 `dflApi: 2`；DefiladeSE 插件改用 `"framework": "DefiladeSE"`，可指定 `"minSE": "v1.3.2"`。两者均支持 GitHub 和 HTTPS，插件 ID、版本须与包内清单匹配。
+
+## 自动接管 DefiladeSE
+
+关闭游戏，选择游戏目录或点击「检查更新」。管理器先扫描游戏目录，再扫描 `%APPDATA%\Godot\app_userdata\Defilade` 下的 `mods`。接管只登记安装记录并备份加载器，不改动游戏文件。已接管的模组可校验、更新和卸载，首次更新后绑定所选来源。缺少依赖或无法安全接管的模组暂时只读，原因见操作日志。
+
+如有同版本原包，可将 ZIP 放在模组目录旁并与目录同名，例如 `mods/zombie_mode.zip`。接管时优先核对包内清单；没有原包时只登记可识别的脚本、资源和清单，未知文件留在原处。存档、个人配置、日志和运行报告不随模组卸载。若更新遇到未接管文件冲突，可先通过「导入 ZIP」导入同版本原包。
+
+管理器会校验 `libsentry_orig.dll`。未找到已知原件时，仍可管理模组，但不能停用、卸载 DefiladeSE 或执行全局还原与清理。可通过 Steam 验证游戏文件后再次检查更新；识别到已知原版 DLL 后可重新启用加载器。未知游戏版本请保留备份。
+
+## 聚合仓库和第三方数据源
+
+「数据源」可复制聚合源模板。同一份 `mods.json` 可以同时发布 DFL 和 SE 模组，使用 `schemaVersion: 1`、`name` 和 `mods` 数组。输入 `用户/仓库` 或 GitHub 仓库地址默认读取 `main/mods.json`；也可粘贴具体文件的 GitHub 页面地址、HTTPS 直链或本地 JSON 完整路径。自定义名称只改变本机显示。
+
+- 每个条目填写 `id`、`name`、`framework`（`DFL` 或 `SE`）。DFL 默认 API 2，兼容原有 `dflApi: 2`。SE 可填 `minSE`，例如 `v1.3.2`。可选 `author`、`description`、HTTPS `homepage`。ID 和版本要与包内清单一致。
+- 跟随 GitHub Releases：填写 `repo`（用户/仓库）和 `archive`（如 `Example-{tag}.zip`）。附件需要可信 SHA256。
+- 集中托管 ZIP：填写 `url`、`version`（如 `v1.0.0`）、`size`（字节）和 `sha256`。`url` 可以是 HTTPS 直链，或相对清单所在目录的 `packages/example.zip`。可在清单顶层用以 `/` 结尾的 HTTPS `baseURL` 指定下载目录；本地清单使用相对地址时必须填写。
+- 同一加载器中不能与内置模组或其他已启用来源重复 ID。不同加载器允许同名 ID。仅添加信任的仓库。
 
 ## 网络和更新
+
+「网络设置」可调整单次 HTTP 请求超时（1–600 秒，默认 10 秒），保存后生效。包含下载响应正文的时间，大型模组下载超时可调高。
 
 默认直连 GitHub 官方。连接困难时可在「网络设置」选择系统代理、自定义代理或预设镜像。镜像仅用于可独立校验的下载，版本和校验值仍需访问官方地址。网络失败不影响本地卸载。
 

@@ -13,12 +13,13 @@ import (
 )
 
 const (
-	seCore      = "se:"
-	seDLL       = "libsentry.windows.release.x86_64.dll"
-	seDir       = "mods/DefiladeSE/"
-	localImport = "导入本地 MOD"
-	switchMode  = "切换加载器"
-	localSource = "本地导入"
+	seCore        = "se:"
+	seDLL         = "libsentry.windows.release.x86_64.dll"
+	seDir         = "mods/DefiladeSE/"
+	localImport   = "导入本地 MOD"
+	switchMode    = "切换加载器"
+	localSource   = "本地导入"
+	adoptedSource = "自动接管"
 )
 
 // Namespace SE identifiers so existing DFL records and source IDs remain unchanged.
@@ -61,7 +62,24 @@ func personal(p string) bool {
 	return false
 }
 
+func protectedSE(p string) bool {
+	parts := strings.Split(strings.ToLower(p), "/")
+	if len(parts) < 3 {
+		return false
+	}
+	for _, part := range parts[2:] {
+		switch part {
+		case "saves", "save", "logs", "config", "settings", "userdata", "cache", "autotest", "resume.json", "settings.json", "config.json", "user_config.json":
+			return true
+		}
+	}
+	file := parts[len(parts)-1]
+	return strings.HasSuffix(file, ".log") || strings.HasSuffix(file, ".sav") || strings.HasSuffix(file, "_report.json") || strings.HasSuffix(file, ".cfg") || strings.HasSuffix(file, ".ini")
+}
+
 type modDetails struct {
+	Directory                  string `json:",omitempty"`
+	UserData                   bool   `json:",omitempty"`
 	Author, Description, MinSE string
 	Depends                    []string
 }
@@ -106,6 +124,9 @@ func (p *plan) switchLoaders(active []string) error {
 		if p.old.Components[id].Version == "" || enable != p.old.Disabled[id] {
 			continue
 		}
+		if id == seCore && p.old.SENeedsOriginal {
+			return errSEBackup
+		}
 		if e := p.old.checkCore(id); e != nil {
 			return e
 		}
@@ -135,6 +156,9 @@ func (p *plan) repairSE() error {
 		if e != nil {
 			return e
 		}
+		if name == seDLL && p.old.SENeedsOriginal && h != f.Hash && h != "" {
+			return errSEBackup
+		}
 		if name == seDLL && h != "" && h != f.Hash && h != f.Original {
 			return errors.New("未知 Sentry DLL，未覆盖；请核对 Steam 游戏文件")
 		}
@@ -145,8 +169,18 @@ func (p *plan) repairSE() error {
 	return nil
 }
 func checkSEPlugins(s state) error {
+	if s.SENeedsOriginal {
+		return errSEBackup
+	}
 	if s.Components[seCore].Version == "" {
 		return nil
+	}
+	if user := userModRoot(); user != "" {
+		for _, m := range findExternal(s, user) {
+			if m.root == user {
+				return fmt.Errorf("存在未受管的用户模组：%s", m.Name)
+			}
+		}
 	}
 	root, e := checked(s.Root, "mods")
 	if e != nil {
@@ -168,7 +202,7 @@ func checkSEPlugins(s state) error {
 			if _, err := checked(s.Root, rel); err != nil {
 				return err
 			}
-			if rel == strings.TrimSuffix(seDir, "/") || strings.Count(rel, "/") > 3 || s.Files[rel+"/mod.json"].ID != "" {
+			if rel == strings.TrimSuffix(seDir, "/") || strings.Count(rel, "/") > 3 || s.ownsSEDir(rel) {
 				return filepath.SkipDir
 			}
 		} else if strings.EqualFold(d.Name(), "mod.json") || d.Type()&os.ModeSymlink != 0 {
@@ -228,7 +262,7 @@ func (p *plan) installPackages(bs []bundle) error {
 		}
 		seen[b.id] = true
 		old, installed := p.old.Components[b.id]
-		if installed && old.Source != b.Source {
+		if installed && old.Source != b.Source && old.Source != adoptedSource {
 			return fmt.Errorf("%s 来源冲突，请先卸载", b.Name)
 		}
 		if installed && newer(old.Version, b.Version) {
@@ -253,6 +287,8 @@ func (p *plan) installPackages(bs []bundle) error {
 			if p.next.Details == nil {
 				p.next.Details = map[string]modDetails{}
 			}
+			prev := p.old.Details[b.id]
+			b.details.Directory, b.details.UserData = prev.Directory, prev.UserData
 			p.next.Details[b.id] = b.details
 		}
 	}

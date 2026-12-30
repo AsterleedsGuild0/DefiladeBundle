@@ -11,6 +11,7 @@ import (
 	"golang.org/x/mod/semver"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -39,6 +40,7 @@ type loader struct {
 	Files         map[string]string
 }
 type mod struct {
+	Author, Description, Homepage                           string
 	ID, Name, Provider, Repo, Archive, URL, Version, SHA256 string
 	Size                                                    int64
 	AllowPrerelease                                         bool
@@ -47,6 +49,7 @@ type mod struct {
 	Source                                                  string `json:"-"`
 }
 type source struct {
+	BaseURL       string
 	Name          string
 	SchemaVersion int
 	Mods          []mod
@@ -123,10 +126,72 @@ func (n *network) loader(ctx context.Context) (loader, error) {
 	}
 	return parseLoader(b)
 }
+
+const sourceTemplate = `{
+  "schemaVersion": 1,
+  "name": "社区模组库",
+  "mods": [
+    {
+      "id": "my_dfl_mod",
+      "name": "DFL 示例",
+      "framework": "DFL",
+      "dflApi": 2,
+      "provider": "github",
+      "repo": "owner/my-dfl-mod",
+      "archive": "MyMod-{tag}.zip"
+    },
+    {
+      "id": "my_se_mod",
+      "name": "SE 示例",
+      "framework": "SE",
+      "minSE": "v1.3.2",
+      "author": "作者",
+      "description": "模组说明",
+      "homepage": "https://github.com/owner/my-se-mod",
+      "provider": "github",
+      "repo": "owner/my-se-mod",
+      "archive": "MySEMod-{tag}.zip"
+    }
+  ]
+}`
+
+func sourceAddress(input string) (string, error) {
+	addr := strings.TrimSpace(input)
+	if filepath.IsAbs(addr) {
+		return filepath.Clean(addr), nil
+	}
+	repo := strings.TrimSuffix(strings.TrimPrefix(addr, "https://github.com/"), "/")
+	if repoPattern.MatchString(repo) {
+		return "https://raw.githubusercontent.com/" + repo + "/main/mods.json", nil
+	}
+	if !secureURL(addr) {
+		return "", errors.New("请输入 GitHub 用户/仓库、HTTPS 地址或本地 JSON 完整路径")
+	}
+	if strings.HasPrefix(addr, "https://github.com/") {
+		if prefix, rest, ok := strings.Cut(repo, "/blob/"); ok && repoPattern.MatchString(prefix) {
+			return "https://raw.githubusercontent.com/" + prefix + "/" + rest, nil
+		}
+	}
+	return addr, nil
+}
+
+func (s source) summary() string {
+	se := 0
+	for _, m := range s.Mods {
+		if isSE(m.ID) {
+			se++
+		}
+	}
+	return fmt.Sprintf("%s  ·  DFL %d  ·  SE %d", s.Name, len(s.Mods)-se, se)
+}
+
 func (n *network) source(ctx context.Context, addr string) (source, error) {
 	var s source
 	var b []byte
-	var e error
+	addr, e := sourceAddress(addr)
+	if e != nil {
+		return s, e
+	}
 	if filepath.IsAbs(addr) {
 		f, err := os.Open(addr)
 		if err != nil {
@@ -140,16 +205,32 @@ func (n *network) source(ctx context.Context, addr string) (source, error) {
 	if e != nil {
 		return s, e
 	}
-	if json.Unmarshal(b, &s) != nil || s.SchemaVersion != 1 || len(s.Mods) == 0 || len(s.Mods) > 100 || s.Name == "" {
+	if json.Unmarshal(b, &s) != nil || s.SchemaVersion != 1 || len(s.Mods) == 0 || len(s.Mods) > 1000 || s.Name == "" {
 		return s, errors.New("数据源格式无效")
 	}
+	var base *url.URL
+	if s.BaseURL != "" {
+		if !secureURL(s.BaseURL) {
+			return s, errors.New("baseURL 必须为 HTTPS 目录")
+		}
+		base, _ = url.Parse(s.BaseURL)
+		if base.RawQuery != "" || !strings.HasSuffix(base.Path, "/") {
+			return s, errors.New("baseURL 必须以 / 结尾且无查询参数")
+		}
+	} else if secureURL(addr) {
+		base, _ = url.Parse(addr)
+	}
+	sourceID := digest([]byte(addr))
 	ids := map[string]bool{}
 	for _, v := range official {
 		ids[v.ID] = true
 	}
 	for i := range s.Mods {
 		m := &s.Mods[i]
-		m.Source = digest([]byte(addr))
+		m.Source = sourceID
+		if m.Homepage != "" && !secureURL(m.Homepage) {
+			return s, fmt.Errorf("%s 主页须为 HTTPS", m.ID)
+		}
 		switch strings.ToLower(m.Framework) {
 		case "defiladese", "se":
 			if !validSEID(m.ID) || m.DFLApi != 0 || m.MinSE != "" && !validTag(m.MinSE) {
@@ -157,6 +238,9 @@ func (n *network) source(ctx context.Context, addr string) (source, error) {
 			}
 			m.ID = seCore + m.ID
 		case "", "dfl":
+			if m.Framework != "" && m.DFLApi == 0 {
+				m.DFLApi = 2
+			}
 			if !validID(m.ID) || m.DFLApi != 2 || m.MinSE != "" {
 				return s, fmt.Errorf("DFL 插件声明无效：%s", m.ID)
 			}
@@ -167,12 +251,26 @@ func (n *network) source(ctx context.Context, addr string) (source, error) {
 			return s, fmt.Errorf("插件 ID 冲突或不兼容：%s", m.ID)
 		}
 		ids[m.ID] = true
+		if m.Provider == "" {
+			if m.URL != "" {
+				m.Provider = "https"
+			} else if m.Repo != "" {
+				m.Provider = "github"
+			}
+		}
 		switch m.Provider {
 		case "github":
 			if !repoPattern.MatchString(m.Repo) || !archivePattern.MatchString(m.Archive) {
 				return s, errors.New("GitHub 地址或附件名无效")
 			}
 		case "https":
+			if base != nil && safePath(m.URL) {
+				rel, err := url.Parse(m.URL)
+				if err != nil || rel.IsAbs() || !safePath(rel.Path) {
+					return s, fmt.Errorf("无效下载路径：%s", m.ID)
+				}
+				m.URL = base.ResolveReference(rel).String()
+			}
 			if !secureURL(m.URL) || !validTag(m.Version) || !validHash(m.SHA256) || m.Size <= 0 || m.Size > limit || (!m.AllowPrerelease && semver.Prerelease(m.Version) != "") {
 				return s, errors.New("静态源须指定 HTTPS、v版本、大小与 SHA256")
 			}

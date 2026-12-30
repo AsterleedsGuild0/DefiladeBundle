@@ -27,6 +27,10 @@ type desktop struct {
 	cfg                               settings
 	local                             state
 	items                             map[string]item
+	manual                            map[string]externalMod
+	scanRoot                          string
+	scanGeneration                    uint64
+	scanning                          bool
 	dfl                               loader
 	update                            candidate
 	games                             []string
@@ -45,7 +49,7 @@ type desktop struct {
 }
 
 func defaultSettings() settings {
-	return settings{Mode: direct, Strategy: only, Theme: follow, CheckUpdates: true}
+	return settings{Mode: direct, Strategy: only, Theme: follow, CheckUpdates: true, TimeoutSeconds: defaultTimeout}
 }
 func newDesktop(c settings) *desktop {
 	d, _ := parseLoader(baseline)
@@ -57,7 +61,7 @@ func newDesktop(c settings) *desktop {
 	a.cacheSize = ui.NewSignal("计算中")
 	a.preview = ui.NewSignal[*confirmation](nil)
 	for _, m := range official {
-		a.items[m.ID] = item{Mod: m, Origin: "官方"}
+		a.items[m.ID] = item{Mod: m, Origin: "内置"}
 	}
 	return a
 }
@@ -203,6 +207,9 @@ func (a *desktop) scan(start bool) {
 	})
 }
 func (a *desktop) refresh() {
+	if !a.busy.Peek() {
+		a.discoverMods()
+	}
 	installedDFL := a.local.Revision
 	a.run("正在检查更新", func(ctx context.Context, n *network) (func(), string, error) {
 		rows := map[string]item{}
@@ -210,7 +217,7 @@ func (a *desktop) refresh() {
 		origins := map[string]string{}
 		var issues []string
 		for _, m := range official {
-			rows[m.ID] = item{Mod: m, Origin: "官方"}
+			rows[m.ID] = item{Mod: m, Origin: "内置"}
 		}
 		for _, address := range n.cfg.Sources {
 			if address.Disabled {
@@ -222,7 +229,10 @@ func (a *desktop) refresh() {
 				info[address.Address] = "连接失败：" + e.Error()
 				continue
 			}
-			info[address.Address] = fmt.Sprintf("%s  ·  %d 个 MOD  ·  已连接", s.Name, len(s.Mods))
+			if address.Name != "" {
+				s.Name = address.Name
+			}
+			info[address.Address] = s.summary() + "  ·  已连接"
 			for _, m := range s.Mods {
 				if old, exists := rows[m.ID]; exists {
 					old.Err = "来源冲突：" + old.Origin + " / " + s.Name
@@ -274,6 +284,10 @@ func (a *desktop) refresh() {
 	})
 }
 func (a *desktop) action(action string, ids ...string) {
+	if a.scanning && action != recoverAction {
+		a.notify("正在扫描已有模组，请稍后操作")
+		return
+	}
 	s, d, rows := a.local, a.dfl, a.items
 	if s.Root == "" || s.Root != a.game.Peek() {
 		a.notify("请先应用正确的游戏目录")
