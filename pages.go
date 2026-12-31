@@ -208,7 +208,7 @@ func (a *desktop) cleanup() {
 		if r := h.Riptide; r.version != "" {
 			ui.Column().Style(card).Children(func() {
 				row(func() {
-					ui.Text("逆潮 RIPTIDE · 安装记录 "+r.version).Style(strong)
+					ui.Text("逆潮 RIPTIDE · 安装记录 " + r.version).Style(strong)
 					ui.Spacer()
 					a.button("打开整合包备份", func() {
 						dir, err := checked(a.local.Root, riptideDir)

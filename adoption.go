@@ -83,7 +83,7 @@ func (p *plan) adoptCore(ext externalMod) error {
 	return nil
 }
 func (p *plan) recoverSentry() {
-	for _, name := range []string{seDLL, "libsentry_orig.dll", riptideBackup+seDLL} {
+	for _, name := range []string{seDLL, "libsentry_orig.dll", riptideBackup + seDLL} {
 		f, e := checked(p.old.Root, name)
 		if e != nil {
 			continue
