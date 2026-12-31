@@ -110,6 +110,10 @@ func (n *network) routes(raw, kind string) []transport.Endpoint {
 	return list
 }
 func (n *network) get(ctx context.Context, addr string, headers http.Header) (*http.Response, error) {
+	return n.request(ctx, n.client, addr, headers)
+}
+
+func (n *network) request(ctx context.Context, client *http.Client, addr string, headers http.Header) (*http.Response, error) {
 	if !transport.SecureURL(addr) {
 		return nil, errors.New("只允许无凭据的 HTTPS 地址")
 	}
@@ -129,19 +133,26 @@ func (n *network) get(ctx context.Context, addr string, headers http.Header) (*h
 		}
 		req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
 	}
-	r, e := n.client.Do(req)
+	r, e := client.Do(req)
 	if e != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
+		host := req.URL.Hostname()
 		var ue *url.Error
 		if errors.As(e, &ue) {
+			if target, err := url.Parse(ue.URL); err == nil && target.Hostname() != "" {
+				host = target.Hostname()
+			}
 			e = ue.Err
 		}
-		if handshake.Load() && (errors.Is(e, io.EOF) || errors.Is(e, io.ErrUnexpectedEOF)) {
-			return nil, fmt.Errorf("%s：%w：%w", req.URL.Hostname(), errProxyTLS, e)
+		if ctx.Err() != nil {
+			e = context.Cause(ctx)
 		}
-		return nil, fmt.Errorf("%s：%w", req.URL.Hostname(), e)
+		if errors.Is(e, context.DeadlineExceeded) {
+			return nil, fmt.Errorf("%s：等待响应超时（%w），可在网络设置中增加请求超时", host, e)
+		}
+		if handshake.Load() && (errors.Is(e, io.EOF) || errors.Is(e, io.ErrUnexpectedEOF)) {
+			return nil, fmt.Errorf("%s：%w：%w", host, errProxyTLS, e)
+		}
+		return nil, fmt.Errorf("%s：%w", host, e)
 	}
 	if strings.HasPrefix(addr, githubAPI) {
 		n.observeQuota(r)
@@ -245,6 +256,12 @@ func (n *network) download(ctx context.Context, a candidate, kind string) (strin
 	return "", errors.Join(errs...)
 }
 func (n *network) transfer(ctx context.Context, addr, dst string, a candidate) error {
+	return n.receive(ctx, addr, dst, a, false)
+}
+
+const rangeSize int64 = 256 << 10
+
+func (n *network) receive(ctx context.Context, addr, dst string, a candidate, segmented bool) error {
 	temp := dst + "." + storage.Digest([]byte(addr))[:12] + ".part"
 	tagPath := temp + ".etag"
 	tag, _ := os.ReadFile(tagPath)
@@ -255,26 +272,67 @@ func (n *network) transfer(ctx context.Context, addr, dst string, a candidate) e
 		h.Set("Range", fmt.Sprintf("bytes=%d-", offset))
 		h.Set("If-Range", string(tag))
 	}
-	r, e := n.get(ctx, addr, h)
+	end := a.Size
+	setRange := func() {
+		end = min(offset+rangeSize, a.Size)
+		h.Set("Range", fmt.Sprintf("bytes=%d-%d", offset, end-1))
+	}
+	if segmented {
+		setRange()
+	}
+	// Client.Timeout includes redirects and the entire body. Bound each hop
+	// and each blocked read instead, without changing metadata requests.
+	client := *n.client
+	client.Timeout = 0
+	timeout := n.cfg.Timeout()
+	downloadCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	timer := time.AfterFunc(timeout, func() { cancel(context.DeadlineExceeded) })
+	defer timer.Stop()
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		timer.Reset(timeout)
+		if n.client.CheckRedirect != nil {
+			return n.client.CheckRedirect(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("重定向次数过多")
+		}
+		return nil
+	}
+	r, e := n.request(downloadCtx, &client, addr, h)
+	timer.Stop()
 	if e != nil {
-		if offset > 0 {
+		// Some accelerators buffer a complete release asset before sending headers.
+		if !segmented && ctx.Err() == nil && errors.Is(e, context.DeadlineExceeded) && a.Size-offset > rangeSize && strings.HasPrefix(a.URL, "https://github.com/") {
+			n.progress("等待附件超时，改用分段下载 "+a.Name, -1)
+			return n.receive(ctx, addr, dst, a, true)
+		}
+		if offset > 0 && !errors.Is(e, context.DeadlineExceeded) && !errors.Is(e, context.Canceled) {
 			os.Remove(tagPath)
 		}
 		return e
 	}
-	defer r.Body.Close()
-	flag := os.O_CREATE | os.O_WRONLY
-	if r.StatusCode == 206 && offset > 0 && string(tag) == r.Header.Get("ETag") && r.Header.Get("Content-Range") == fmt.Sprintf("bytes %d-%d/%d", offset, a.Size-1, a.Size) {
-		flag |= os.O_APPEND
-	} else if r.StatusCode == 200 {
-		flag |= os.O_TRUNC
-		offset = 0
-	} else {
+	defer func() { r.Body.Close() }()
+	etag := r.Header.Get("ETag")
+	validRange := func() bool {
+		return r.StatusCode == http.StatusPartialContent && r.Header.Get("ETag") == etag &&
+			r.Header.Get("Content-Range") == fmt.Sprintf("bytes %d-%d/%d", offset, end-1, a.Size)
+	}
+	if r.StatusCode == http.StatusOK {
+		offset, end = 0, a.Size
+	} else if !validRange() || offset > 0 && string(tag) != etag || offset == 0 && !segmented {
 		os.Remove(tagPath)
 		if offset > 0 {
-			return n.transfer(ctx, addr, dst, a)
+			r.Body.Close()
+			return n.receive(ctx, addr, dst, a, segmented)
 		}
 		return badHash
+	}
+	flag := os.O_CREATE | os.O_WRONLY
+	if offset > 0 {
+		flag |= os.O_APPEND
+	} else {
+		flag |= os.O_TRUNC
 	}
 	hash := sha256.New()
 	if offset > 0 {
@@ -293,17 +351,30 @@ func (n *network) transfer(ctx context.Context, addr, dst string, a candidate) e
 		return e
 	}
 	defer f.Close()
-	_ = os.WriteFile(tagPath, []byte(r.Header.Get("ETag")), 0600)
+	_ = os.WriteFile(tagPath, []byte(etag), 0600)
+	if strings.HasPrefix(etag, `"`) {
+		h.Set("If-Range", etag)
+	} else {
+		h.Del("If-Range")
+	}
 	buf := make([]byte, 64<<10)
 	last := time.Time{}
 	start := time.Now()
 	initial := offset
-	u, _ := url.Parse(addr)
+	host := r.Request.URL.Hostname()
 	for {
+		timer.Reset(timeout)
 		count, err := r.Body.Read(buf)
+		timer.Stop()
+		if cause := context.Cause(downloadCtx); cause != nil {
+			if errors.Is(cause, context.DeadlineExceeded) {
+				return fmt.Errorf("%s：下载停滞超过 %s（%w）", host, timeout, cause)
+			}
+			return cause
+		}
 		if count > 0 {
 			offset += int64(count)
-			if offset > limit || a.Size > 0 && offset > a.Size {
+			if offset > limit || end > 0 && offset > end {
 				return badHash
 			}
 			if _, e = f.Write(buf[:count]); e != nil {
@@ -316,12 +387,32 @@ func (n *network) transfer(ctx context.Context, addr, dst string, a candidate) e
 					progress = float64(offset) / float64(a.Size)
 				}
 				speed := int64(float64(offset-initial) / max(time.Since(start).Seconds(), 0.01))
-				n.progress("下载 "+a.Name+" · "+u.Hostname()+" · "+transport.ByteSize(speed)+"/s", progress)
+				n.progress("下载 "+a.Name+" · "+host+" · "+transport.ByteSize(speed)+"/s", progress)
 				last = time.Now()
 			}
 		}
 		if err == io.EOF {
-			break
+			if end == a.Size {
+				break
+			}
+			if offset != end {
+				return badHash
+			}
+			// Reuse the approved redirect target only for this transfer.
+			next := r.Request.URL.String()
+			r.Body.Close()
+			setRange()
+			timer.Reset(timeout)
+			part, err := n.request(downloadCtx, &client, next, h)
+			timer.Stop()
+			if err != nil {
+				return err
+			}
+			r = part
+			if !validRange() {
+				return badHash
+			}
+			continue
 		}
 		if err != nil {
 			return err
