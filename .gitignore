@@ -1,2 +1,5 @@
-/docs/
+/dist/
+/smoke/
+/release/
+*.syso
 /analyzer/
