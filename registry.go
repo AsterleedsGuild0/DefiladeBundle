@@ -55,6 +55,7 @@ type directory struct {
 	Revocations   []revocation
 }
 type registryCache struct {
+	Roots                                        [][]byte
 	Timestamp, Snapshot, Targets, Index, Catalog []byte
 	Checked                                      time.Time
 }
@@ -104,6 +105,38 @@ func (n *network) verifyRegistry(ctx context.Context, c *registryCache, previous
 			return nil, invalidCatalog
 		}
 		t.RefTime = c.Checked
+	}
+	// The unsigned hint only limits downloads. Each next root must be
+	// authorized by its predecessor and itself before it can verify timestamp.
+	var hint struct{ Signed struct{ RootVersion int64 } }
+	if json.Unmarshal(c.Timestamp, &hint) != nil {
+		return nil, invalidCatalog
+	}
+	version := hint.Signed.RootVersion
+	if version == 0 {
+		version = 1
+	}
+	for _, raw := range c.Roots {
+		if _, e = t.UpdateRoot(raw); e != nil {
+			return nil, e
+		}
+	}
+	current := t.Root.Signed.Version
+	if version < current || version-current > 32 || !online && version != current {
+		return nil, invalidCatalog
+	}
+	for v := current + 1; v <= version; v++ {
+		raw, err := n.registryFile(ctx, fmt.Sprintf("metadata/%d.root.json", v))
+		if err != nil {
+			return nil, err
+		}
+		if _, err = t.UpdateRoot(raw); err != nil {
+			return nil, err
+		}
+		c.Roots = append(c.Roots, raw)
+	}
+	if t.Root.Signed.IsExpired(t.RefTime) {
+		return nil, invalidCatalog
 	}
 	stamp, e := t.UpdateTimestamp(c.Timestamp)
 	if e != nil {
@@ -169,6 +202,13 @@ func (n *network) verifyRegistry(ctx context.Context, c *registryCache, previous
 	for _, r := range d.Revocations {
 		if r.Reason == "" || !(r.Scope == "hash" && validHash(r.SHA256) || r.Scope == "release" && modKey.MatchString(r.ModID) && releaseKey.MatchString(r.ReleaseID)) {
 			return nil, invalidCatalog
+		}
+	}
+	if previous != nil {
+		for _, r := range previous.Revocations {
+			if d.revoked(r.SHA256, &registryRecord{ModID: r.ModID, ReleaseID: r.ReleaseID}) == "" {
+				return nil, errors.New("社区目录遗漏历史撤销记录")
+			}
 		}
 	}
 	if _, e = d.rows(); e != nil {
