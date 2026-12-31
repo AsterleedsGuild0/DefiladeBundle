@@ -106,22 +106,52 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    concurrency: manager-changelog
+    env:
+      TZ: Asia/Shanghai
+      TAG: ${{ needs.version.outputs.tag }}
+      BRANCH: ${{ github.event.repository.default_branch }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: '*-amd64'
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.version.outputs.tag }}
+      - name: Verify release tag and packages
         run: |
+          test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$GITHUB_SHA"
           files=("DefiladeModManager-$TAG-windows-amd64.zip" "DefiladeModManager-$TAG-linux-amd64.tar.gz")
           mv "Windows-$TAG-amd64/${files[0]}" "Linux-$TAG-amd64/${files[1]}" .
           cat "Windows-$TAG-amd64/SHA256SUMS.txt" "Linux-$TAG-amd64/SHA256SUMS.txt" >SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
           files+=(SHA256SUMS.txt)
+          printf '%s\n' "${files[@]}" > "$RUNNER_TEMP/assets.txt"
+      - name: Generate release notes and changelog
+        shell: pwsh
+        run: ./scripts/generate-changelog.ps1 -Tag $env:TAG -Notes "$env:RUNNER_TEMP/notes.md"
+      - name: Verify existing release and publish changelog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mapfile -t files < "$RUNNER_TEMP/assets.txt"
+          test -s "$RUNNER_TEMP/notes.md"
+          test -s CHANGELOG.md
+          existing=false
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D existing
             for file in "${files[@]}"; do cmp "$file" "existing/$file"; done
-          else
-            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --title "Defilade MOD Manager $TAG" --generate-notes "${files[@]}"
+            existing=true
+          fi
+          git add -- CHANGELOG.md
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' \
+                -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+                commit -m 'chore🔧: 更新 CHANGELOG'
+            git push origin "HEAD:refs/heads/$BRANCH"
+          fi
+          if [[ $existing == false ]]; then
+            printf '\n发布时间：%s（北京时间 UTC+8）\n' "$(date '+%Y-%m-%d %H:%M:%S')" >> "$RUNNER_TEMP/notes.md"
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" "${files[@]}"
           fi

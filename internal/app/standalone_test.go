@@ -96,7 +96,7 @@ func TestStandaloneSourcesUI(t *testing.T) {
 	a := newDesktop(defaultSettings())
 	a.loaderFilter.Set(kinds.Category(kinds.Trainer))
 	tt := ui.NewTester(a.view, 940, 640)
-	if !tt.HasText("sczmlp") || !tt.HasText("获取补丁") || !tt.HasText(trainerCode) || tt.HasText("游戏汉化补丁") {
+	if !tt.HasText("没有匹配的 MOD") || tt.HasText("获取补丁") || tt.HasText("单人训练器") {
 		t.Fatal(tt.Texts())
 	}
 	a.loaderFilter.Set(kinds.Category(kinds.Hid))

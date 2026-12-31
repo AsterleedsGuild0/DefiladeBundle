@@ -58,7 +58,7 @@ func (a *desktop) sources() {
 		widgets.Tile(widgets.Pages[3], widgets.Blue, widgets.BlueTint)
 		ui.Column().Style(s.Gap(5)).Children(func() {
 			ui.Text("内置数据源").Style(widgets.Strong)
-			ui.Text("多人扩容、性能优化、战报分析、汉化补丁、单人训练器（手动下载）").Style(widgets.Muted)
+			ui.Text("多人扩容、性能优化、战报分析、汉化补丁").Style(widgets.Muted)
 		})
 		ui.Spacer()
 		widgets.Badge(fmt.Sprintf("内置  ·  %d 个 MOD", len(builtins)), widgets.Blue, widgets.BlueTint)

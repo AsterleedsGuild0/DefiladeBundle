@@ -264,6 +264,30 @@ func TestLoaderUpdateNotice(t *testing.T) {
 	}
 }
 
+func TestCompactManagementScale(t *testing.T) {
+	a := newDesktop(defaultSettings())
+	a.local.Root = t.TempDir()
+	tt := ui.NewTester(a.view, 940, 640)
+	for _, scale := range []float32{1, 1.25, 1.5, 2} {
+		tt.SetScale(scale)
+		for page, labels := range [][]string{
+			{"多人扩容", "内置直装", "安装"},
+			{"DefiladeSE", "手动导入", "获取安装包", "手动安装"},
+		} {
+			a.page.Set(widgets.Pages[page])
+			tt.Frame()
+			right := float32(0)
+			for _, label := range labels {
+				box, ok := tt.Find(label)
+				if !ok || box.W <= 0 || box.X < right || box.X+box.W > 940 {
+					t.Fatalf("scale %v: %s %v after %v", scale, label, box, right)
+				}
+				right = box.X + box.W
+			}
+		}
+	}
+}
+
 func TestInstalledLoaderFilters(t *testing.T) {
 	a := newDesktop(defaultSettings())
 	a.local.Revision = a.dfl.Revision
@@ -280,7 +304,44 @@ func TestInstalledLoaderFilters(t *testing.T) {
 	}
 	must(t, tt.Click("未安装"))
 	must(t, tt.Click("已安装"))
-	if !tt.HasText("Defilade Framework Loader") || tt.HasText("Hid汉化") || !tt.HasText("完整性检查") {
+	must(t, tt.Click("Defilade Framework Loader 更多操作"))
+	if !tt.HasText("Defilade Framework Loader") || tt.HasText("Hid汉化") || !slices.Equal(tt.Menu(), []string{"完整性检查", repair, "卸载"}) {
+		t.Fatal(tt.Texts(), tt.Menu())
+	}
+}
+
+func TestManagementSourceFilter(t *testing.T) {
+	a := newDesktop(defaultSettings())
+	a.local.Components[kinds.SE+"tide"] = component{"Low Tide", localSource, "v1.0.0"}
+	a.local.Components["found"] = component{"Found", adoptedSource, "v1.0.0"}
+	a.items["community_mod"] = item{Mod: mod{ID: "community_mod", Name: "Community", Source: registrySource, Provider: "registry"}}
+	a.items["custom_mod"] = item{Mod: mod{ID: "custom_mod", Name: "Custom", Source: strings.Repeat("a", 64), Provider: "github"}}
+	tt := ui.NewTester(a.view, 940, 640)
+	must(t, tt.Click("全选可见项"))
+	must(t, tt.Click("全部来源"))
+	if slices.Contains(tt.Texts(), "第三方") || slices.Contains(tt.Menu(), "第三方") {
+		t.Fatal("unexpected aggregate MOD source")
+	}
+	for _, pair := range [][2]string{{"手动导入", "Low Tide"}, {"社区源", "Community"}, {"自定义源", "Custom"}, {"本地识别", "Found"}} {
+		must(t, tt.Click(pair[0]))
+		if !tt.HasText(pair[1]) || !tt.HasText("全部  1") || a.picks[kinds.Hid].Peek() {
+			t.Fatal(tt.Texts())
+		}
+		must(t, tt.Click(pair[0]))
+	}
+	must(t, tt.Click("内置"))
+	if tt.HasText("Low Tide") || !tt.HasText("全部  4") || !tt.HasText("已选 0 / 4") {
+		t.Fatal(tt.Texts())
+	}
+	must(t, tt.Click(widgets.Pages[1]))
+	must(t, tt.Click("全部来源"))
+	must(t, tt.Click("第三方"))
+	if !tt.HasText("手动安装") || tt.HasText("内置直装") {
+		t.Fatal(tt.Texts())
+	}
+	must(t, tt.Click("第三方"))
+	must(t, tt.Click("内置"))
+	if tt.HasText("手动安装") || !tt.HasText("Defilade Framework Loader") || !tt.HasText("Hid汉化") {
 		t.Fatal(tt.Texts())
 	}
 }
@@ -310,7 +371,7 @@ func TestLoaderFilter(t *testing.T) {
 	}
 	a.loaderFilter.Set(allLoaders)
 	tt.Frame()
-	if !tt.HasText("Low Tide") || !tt.HasText("全部  6") || tt.HasText("游戏汉化补丁") || tt.HasText("单人训练器") {
+	if !tt.HasText("Low Tide") || !tt.HasText("全部  5") || tt.HasText("游戏汉化补丁") || tt.HasText("单人训练器") {
 		t.Fatal("failed to restore all loaders")
 	}
 }
@@ -323,7 +384,7 @@ func TestNativeSelection(t *testing.T) {
 		t.Fatal("wrong selection")
 	}
 	must(t, tt.Click("全选可见项"))
-	if !tt.HasText("已选 4 / 4") || !a.picks[kinds.Hid].Peek() || a.picks[kinds.Trainer].Peek() {
+	if !tt.HasText("已选 4 / 4") || !a.picks[kinds.Hid].Peek() || tt.HasText("单人训练器") {
 		t.Fatal("select all")
 	}
 	for _, page := range widgets.Pages[1:] {
