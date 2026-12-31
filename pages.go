@@ -251,11 +251,14 @@ func (a *desktop) networkPage() {
 		cl.CloseIdleConnections()
 		changed := c.Password != a.cfg.Password || c.secretKey() != a.cfg.secretKey()
 		newToken := c.Token != a.cfg.Token
-		if c.Mode != a.cfg.Mode || c.Proxy != a.cfg.Proxy || c.TimeoutSeconds != a.cfg.TimeoutSeconds {
+		if changed || newToken || c.Mode != a.cfg.Mode || c.TimeoutSeconds != a.cfg.TimeoutSeconds {
 			c.Timings = nil
 		}
 		if !a.save(c) {
 			return false
+		}
+		if c.Timings == nil {
+			a.probeQuota = ""
 		}
 		a.invalidate()
 		var issues []string
@@ -324,17 +327,36 @@ func (a *desktop) networkPage() {
 					return
 				}
 				a.run("线路测速", func(ctx context.Context, n *network) (func(), string, error) {
-					res := n.measure(ctx, n.cfg.Strategy != only)
+					res := n.measure(ctx, routeName(n.cfg.Strategy) != only)
 					if ctx.Err() != nil {
 						return nil, "", ctx.Err()
 					}
+					quota := n.quotaText()
+					notices := n.notices()
 					return func() {
 						c := a.cfg
 						c.Timings = res
-						if a.save(c) {
-							a.invalidate()
+						if !a.save(c) {
+							a.record("线路测速", "失败", "测速结果保存失败，仍显示上次结果")
+							return
 						}
-					}, "测速完成", nil
+						a.probeQuota = quota
+						a.invalidate()
+						level, summary := probeSummary(res)
+						if rate, _ := res[only+"/release"].sample(true); rate != "—" {
+							summary = "官方附件 " + rate + " · " + summary
+						}
+						if level != "成功" {
+							summary += "；请在网络设置查看失败原因"
+						}
+						if len(notices) > 0 {
+							if level == "成功" {
+								level = "提示"
+							}
+							summary += "；" + strings.Join(notices, "；")
+						}
+						a.record("线路测速", level, summary)
+					}, "", nil
 				})
 			})
 			if a.cfg.Strategy != only {
@@ -343,34 +365,51 @@ func (a *desktop) networkPage() {
 		})
 	})
 	ui.Column().Style(card).Children(func() {
-		cell := func(k string, enabled bool) {
-			text, tip := "未测速", ""
-			if !enabled {
-				text = "—"
-			} else if v, ok := a.cfg.Timings[k]; ok {
-				text = fmt.Sprintf("%d ms", v.MS)
-				if v.Err != "" {
-					text, tip = "失败", v.Err
-				}
+		timings := a.cfg.Timings
+		api := timings["api"]
+		row(func() {
+			ui.Text("官方 API · " + api.latency(true)).Style(strong)
+			ui.Spacer()
+			if len(timings) > 0 {
+				_, summary := probeSummary(timings)
+				ui.Text(summary).Style(muted)
 			}
-			ui.Text(text).Style(muted, s.Width(100)).Tooltip(tip)
+		})
+		if a.probeQuota != "" {
+			ui.Text("上次测速 · " + a.probeQuota).Style(muted)
+		}
+		failure := func(label string, v measurement) {
+			if v.Err != "" {
+				ui.Text(label+"："+probeReason(v.Err)).Style(muted, s.TextColor(red))
+			}
+		}
+		failure("官方 API", api)
+		columns := func(total, rate, sample, raw string) {
+			ui.Spacer()
+			ui.Text(total).Style(muted, s.Width(85))
+			ui.Text(rate).Style(muted, s.Width(112))
+			ui.Text(sample).Style(muted, s.Width(102))
+			ui.Text(raw).Style(muted, s.Width(82))
 		}
 		row(func() {
 			ui.Text("线路").Style(strong)
-			ui.Spacer()
-			for _, label := range []string{"API", "附件", "Raw"} {
-				ui.Text(label).Style(muted, s.Width(100))
-			}
+			columns("附件耗时", "平均下载速率", "样本（字节）", "Raw")
 		})
 		for _, m := range append([]endpoint{{Name: only, Raw: true, Release: true}}, a.cfg.Mirrors...) {
+			asset, raw := timings[m.Name+"/release"], timings[m.Name+"/raw"]
 			row(func() {
 				ui.Text(m.Name).Tooltip(m.Address)
-				ui.Spacer()
-				cell("api", m.Name == only)
-				cell(m.Name+"/release", m.Release)
-				cell(m.Name+"/raw", m.Raw)
+				rate, sample := asset.sample(m.Release)
+				columns(asset.latency(m.Release), rate, sample, raw.latency(m.Raw))
 			})
+			if m.Release {
+				failure(m.Name+" · 附件", asset)
+			}
+			if m.Raw {
+				failure(m.Name+" · Raw", raw)
+			}
 		}
+		ui.Text("速率按完整附件大小和总耗时计算，包含连接与校验时间。小文件测速仅供参考。").Style(muted)
 		ui.Text("版本和校验值始终来自官方。镜像只传输可校验的文件。").Style(muted)
 	})
 }
@@ -391,6 +430,7 @@ func (a *desktop) refreshMirrors() {
 			normalize(&c)
 			c.Timings = nil
 			if a.save(c) {
+				a.probeQuota = ""
 				a.invalidate()
 			}
 		}, "镜像列表已更新", nil
@@ -681,6 +721,7 @@ func (a *desktop) transferData(importing bool) {
 		}
 		return func() {
 			a.cfg = c
+			a.probeQuota = ""
 			a.theme(c.Theme)
 			a.local = empty("")
 			a.game.Set(c.Game)

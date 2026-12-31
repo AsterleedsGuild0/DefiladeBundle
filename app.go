@@ -40,6 +40,7 @@ type desktop struct {
 	health                            *ui.Signal[backupInfo]
 	activity                          *ui.Signal[[]event]
 	sourceInfo                        map[string]string
+	probeQuota                        string
 	catalog                           *directory
 	cacheSize                         *ui.Signal[string]
 	progress                          *ui.Signal[float64]
