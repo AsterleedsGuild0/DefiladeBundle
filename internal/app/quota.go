@@ -4,13 +4,22 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
 type apiUsage struct {
 	remaining, limit int64
 	reset            time.Time
-	token            bool
+}
+
+type apiQuotas struct {
+	token, anonymous apiUsage
+}
+
+func (u apiUsage) current() bool {
+	left := time.Until(u.reset)
+	return left > 0 && left < 24*time.Hour
 }
 
 // A missing or malformed count must not look like an exhausted quota.
@@ -26,18 +35,23 @@ func quotaNumber(h http.Header, name string) int64 {
 	return int64(v)
 }
 
-func (n *network) observeQuota(r *http.Response) {
-	// A mirror redirecting to the API must not replace the token's quota with its anonymous result.
-	for req := r.Request; ; req = req.Response.Request {
-		if req == nil || req.URL == nil || req.URL.Scheme != "https" || req.URL.Host != "api.github.com" {
-			return
+// Only trust responses if the entire redirect chain stayed on the API.
+func githubAPIChain(req *http.Request) bool {
+	for ; req != nil; req = req.Response.Request {
+		if req.URL == nil || req.URL.Scheme != "https" || req.URL.Host != "api.github.com" || req.URL.User != nil {
+			return false
 		}
 		if req.Response == nil {
-			break
+			return true
 		}
 	}
-	// A rejected token may be retried anonymously. Never carry its figures into the retry.
-	n.usage = apiUsage{}
+	return false
+}
+
+func (n *network) observeQuota(r *http.Response) {
+	if !githubAPIChain(r.Request) {
+		return
+	}
 	if resource := r.Header.Values("X-RateLimit-Resource"); len(resource) != 1 || resource[0] != "core" {
 		return
 	}
@@ -56,17 +70,37 @@ func (n *network) observeQuota(r *http.Response) {
 	if limit <= 0 || remaining < 0 || remaining > limit || reset <= 0 {
 		return
 	}
-	n.usage = apiUsage{remaining, limit, time.Unix(reset, 0), r.Request.Header.Get("Authorization") != ""}
+	u := apiUsage{remaining, limit, time.Unix(reset, 0)}
+	if !u.current() {
+		return
+	}
+	// Use the request that produced the response, not the token left after a retry.
+	auth := r.Request.Header.Values("Authorization")
+	switch len(auth) {
+	case 0:
+		n.usage.anonymous = u
+	case 1:
+		if token, ok := strings.CutPrefix(auth[0], "Bearer "); ok && token != "" && tokenIssue(token) == "" {
+			n.usage.token = u
+		}
+	}
+}
+
+func (u apiUsage) text(mode string) string {
+	if !u.current() {
+		return ""
+	}
+	return fmt.Sprintf("GitHub API（%s）剩余 %d/%d，%s 重置", mode, u.remaining, u.limit, u.reset.Local().Format("15:04"))
 }
 
 func (n *network) quotaText() string {
-	u := n.usage
-	if left := time.Until(u.reset); left <= 0 || left >= 24*time.Hour {
-		return ""
+	token := n.usage.token.text("令牌")
+	anonymous := n.usage.anonymous.text("匿名")
+	if token == "" {
+		return anonymous
 	}
-	mode := "匿名"
-	if u.token {
-		mode = "令牌"
+	if anonymous == "" {
+		return token
 	}
-	return fmt.Sprintf("GitHub API（%s）剩余 %d/%d，%s 重置", mode, u.remaining, u.limit, u.reset.Local().Format("15:04"))
+	return token + "\n" + anonymous
 }

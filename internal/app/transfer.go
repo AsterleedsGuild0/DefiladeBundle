@@ -34,7 +34,7 @@ func exportData(ctx context.Context, dst string, c transport.Settings) error {
 	if !strings.EqualFold(filepath.Ext(dst), ".zip") {
 		return errors.New("请保存为 ZIP 文件")
 	}
-	c.Timings = nil
+	c.ClearTimings()
 	c.Sources = portableSources(c.Sources)
 	pack := portableData{Format: 1, Settings: c}
 	base, e := platform.Checked(platform.DataDir, "games")
@@ -162,6 +162,7 @@ func importData(ctx context.Context, path string, existing transport.Settings, l
 		return existing, errors.New("不支持的管理器备份")
 	}
 	c := pack.Settings
+	c.ClearTimings()
 	c.Sources = portableSources(c.Sources)
 	normalize(&c)
 	c.Token = existing.Token

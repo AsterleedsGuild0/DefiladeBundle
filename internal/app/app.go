@@ -42,6 +42,7 @@ type desktop struct {
 	page, status, query, filter, game *ui.Signal[string]
 	loaderFilter                      *ui.Signal[string]
 	busy, editing                     *ui.Signal[bool]
+	confirmUpdate                     *ui.Signal[bool]
 	health                            *ui.Signal[backupInfo]
 	activity                          *ui.Signal[[]event]
 	sourceInfo                        map[string]string
@@ -67,6 +68,7 @@ func newDesktop(c transport.Settings) *desktop {
 	a.sourceInfo = map[string]string{}
 	a.cacheSize = ui.NewSignal("计算中")
 	a.preview = ui.NewSignal[*confirmation](nil)
+	a.confirmUpdate = ui.NewSignal(false)
 	return a
 }
 func (a *desktop) invalidate() {
@@ -162,7 +164,7 @@ func (a *desktop) runWith(cfg transport.Settings, label string, fn job) {
 		})
 	}()
 }
-func (a *desktop) selectGame(root string) {
+func (a *desktop) selectGame(root string, restoreOnly bool) {
 	p, e := platform.Path(root)
 	if e != nil {
 		a.notify(e.Error())
@@ -173,10 +175,12 @@ func (a *desktop) selectGame(root string) {
 		a.notify(e.Error())
 		return
 	}
-	cfg := a.cfg
-	cfg.Game = p
-	if !a.save(cfg) {
-		return
+	if !restoreOnly {
+		cfg := a.cfg
+		cfg.Game = p
+		if !a.save(cfg) {
+			return
+		}
 	}
 	a.local = s
 	a.game.Set(p)
@@ -187,7 +191,7 @@ func (a *desktop) selectGame(root string) {
 	if pending(p) {
 		a.page.Set(widgets.Pages[2])
 		a.notify("上次操作中断，请先恢复上次操作")
-	} else if s.Generation == 0 && hasLegacy(p) {
+	} else if !restoreOnly && s.Generation == 0 && hasLegacy(p) {
 		a.autoMigrate()
 	}
 }
@@ -199,9 +203,9 @@ func (a *desktop) scan(start bool) {
 			a.invalidate()
 			switch {
 			case start && a.cfg.Game != "":
-				a.selectGame(a.cfg.Game)
+				a.selectGame(a.cfg.Game, false)
 			case len(games) == 1:
-				a.selectGame(games[0])
+				a.selectGame(games[0], false)
 			case len(games) == 0:
 				a.notify("未检测到游戏，请选择 Defilade.exe 所在目录")
 			default:
@@ -287,10 +291,13 @@ func (a *desktop) refresh() {
 				issues = append(issues, name+"："+e.Error())
 			}
 		}
-		update, e := n.latest(ctx, managerMod)
-		if e != nil {
-			report("管理器", e)
-			update = candidate{}
+		var update candidate
+		if stableManager(version) {
+			update, e = n.latest(ctx, managerMod)
+			if e != nil {
+				report("管理器", e)
+				update = candidate{}
+			}
 		}
 		for id, it := range rows {
 			if ctx.Err() != nil {
@@ -315,7 +322,7 @@ func (a *desktop) refresh() {
 		if d.hasUpdate(installedDFL) {
 			msg = fmt.Sprintf("DFL 可更新至 r%d · %s", d.Revision, msg)
 		}
-		if newer(update.Version, version) {
+		if update.managerUpdate() {
 			msg = "管理器可更新至 " + update.Version + " · " + msg
 		}
 		return func() {
@@ -428,15 +435,28 @@ func (a *desktop) action(action string, ids ...string) {
 		return reload, msg, nil
 	})
 }
+func (a *desktop) askUpdate() {
+	a.confirmUpdate.Set(true)
+}
+
 func (a *desktop) downloadUpdate() {
 	u := a.update
-	a.run("下载管理器", func(ctx context.Context, n *network) (func(), string, error) {
-		p, e := n.update(ctx, u)
+	if !u.managerUpdate() {
+		return
+	}
+	a.run("更新管理器", func(ctx context.Context, n *network) (func(), string, error) {
+		p, e := n.download(ctx, u, "release")
 		if e != nil {
 			return nil, "", e
 		}
-		mygo.Shell.ShowItemInFolder(p)
-		return nil, "下载校验通过，请退出后解压替换", nil
+		n.progress("正在校验并准备管理器更新", -1)
+		if e = prepareManagerUpdate(ctx, p, u); e != nil {
+			return nil, "", e
+		}
+		return func() {
+			a.busy.Set(true)
+			mygo.App.Quit()
+		}, "校验通过，正在重启管理器", nil
 	})
 }
 func (a *desktop) pickDir() {
@@ -445,6 +465,6 @@ func (a *desktop) pickDir() {
 		if e != nil || len(p) == 0 {
 			return nil, "已取消", e
 		}
-		return func() { a.selectGame(p[0]) }, "", nil
+		return func() { a.selectGame(p[0], false) }, "", nil
 	})
 }

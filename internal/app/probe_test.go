@@ -87,6 +87,53 @@ func TestMeasureReleaseFailure(t *testing.T) {
 	}
 }
 
+func TestProbeGitHubRefusalDetail(t *testing.T) {
+	const message = "Resource not accessible by personal access token"
+	reset := time.Now().Add(20 * time.Minute)
+	n := fakeNetwork(t, "github_pat_good", func(r *http.Request) (int, http.Header, string) {
+		switch {
+		case r.URL.Host != "api.github.com":
+			return 404, nil, ""
+		case r.Header.Get("Authorization") != "":
+			return 403, quotaHeaders("4986", "5000", reset), `{"message":"` + message + `: https://github.com/settings/personal-access-tokens/123"}`
+		default:
+			return 200, quotaHeaders("54", "60", reset), `[]`
+		}
+	})
+	measurements := n.measure(t.Context(), false)
+	if measurements["api"].Err != "" || measurements["api"].MS == 0 {
+		t.Fatal("anonymous API response should still count as reachable")
+	}
+	notice := strings.Join(n.notices(), "")
+	a := newDesktop(defaultSettings())
+	a.record("检查更新", "提示", notice+"；HTTP 403：另一个仓库")
+	logged := a.activity.Peek()[0].Message
+	if !strings.Contains(logged, "仅此仓库改用匿名请求；HTTP 403") || strings.Contains(logged, "/123") {
+		t.Fatalf("trailing URL damaged the next log entry: %s", logged)
+	}
+	for _, want := range []string{official[0].Repo, "HTTP 403", message, "4986/5000", reset.Format("15:04"), "匿名"} {
+		if !strings.Contains(notice, want) {
+			t.Fatalf("missing %q in %s", want, notice)
+		}
+	}
+	if !strings.Contains(n.quotaText(), "54/60") {
+		t.Fatal("anonymous quota was lost")
+	}
+	a.cfg.Timings = measurements
+	saved, err := json.Marshal(a.cfg)
+	must(t, err)
+	if strings.Contains(string(saved), message) {
+		t.Fatal("diagnostic persisted in settings")
+	}
+	a.probeQuota = notice + "\n" + n.quotaText()
+	a.page.Set(widgets.Pages[4])
+	tt := ui.NewTester(a.view, 940, 720)
+	defer tt.Close()
+	if !tt.HasText(message) || !tt.HasText("54/60") || tt.HasText("github_pat_good") {
+		t.Fatal("network page should show the cause alongside the anonymous result")
+	}
+}
+
 func TestProbeNarrowWindow(t *testing.T) {
 	cfg := defaultSettings()
 	name := strings.Repeat("长线路名", 12)
@@ -130,7 +177,7 @@ func TestMeasureQuotaFallbackSample(t *testing.T) {
 		return 404, nil, ""
 	})
 	got := n.measure(t.Context(), false)
-	if n.quota == nil || probeReason(got["api"].Err) != n.quota.Error() || got["api"].MS != 0 {
+	if n.quota == nil || probeReason(got["api"].Err) != n.quota.summary() || got["api"].MS != 0 {
 		t.Fatalf("lost API limit or recovery time: %+v", got)
 	}
 	if !strings.Contains(strings.Join(n.notices(), ""), "已改用发布页或本地缓存") {

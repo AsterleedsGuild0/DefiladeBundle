@@ -102,13 +102,34 @@ func parseLoader(b []byte) (loader, error) {
 func (d loader) hasUpdate(installed int) bool {
 	return installed > 0 && d.Revision > installed
 }
+
+const loaderPath = "internal/catalog/dfl.json"
+
 func (n *network) loader(ctx context.Context) (loader, error) {
-	b, e := n.metadata(ctx, "https://raw.githubusercontent.com/"+project+"/main/internal/catalog/dfl.json")
-	if e != nil {
-		d, _ := parseLoader(resources.Baseline)
-		return d, fmt.Errorf("使用内置 DFL 清单：%w", e)
+	b, rawErr := n.metadata(ctx, "https://raw.githubusercontent.com/"+project+"/main/"+loaderPath)
+	if rawErr == nil {
+		return parseLoader(b)
 	}
-	return parseLoader(b)
+	if ctx.Err() != nil {
+		return loader{}, ctx.Err()
+	}
+	// The Contents API serves the same file without requiring a connection to Raw.
+	b, err := n.metadata(ctx, githubAPI+"repos/"+project+"/contents/"+loaderPath+"?ref=main")
+	if err == nil {
+		var file struct {
+			Encoding string
+			Content  []byte
+		}
+		if json.Unmarshal(b, &file) != nil || file.Encoding != "base64" {
+			return loader{}, errors.New("GitHub API 返回的 DFL 清单格式错误")
+		}
+		return parseLoader(file.Content)
+	}
+	if ctx.Err() != nil {
+		return loader{}, ctx.Err()
+	}
+	d, _ := parseLoader(resources.Baseline)
+	return d, fmt.Errorf("使用内置 DFL 清单：Raw %s，GitHub API %w", probeError(rawErr), err)
 }
 
 const sourceTemplate = `{
@@ -369,16 +390,17 @@ func (n *network) checkRelease(ctx context.Context, best candidate) (candidate, 
 	}
 	return best, nil
 }
-func (n *network) update(ctx context.Context, c candidate) (string, error) {
-	if !validTag(c.Version) || semver.Prerelease(c.Version) != "" || semver.Compare(c.Version, version) <= 0 || c.Name != strings.ReplaceAll(platform.ManagerArchive, "{tag}", c.Version) {
-		return "", errors.New("没有适用的新版管理器")
-	}
-	p, e := n.download(ctx, c, "release")
-	if e != nil {
-		return "", e
-	}
-	dst := filepath.Join(platform.DataDir, "downloads", c.Name)
-	return dst, storage.CopyAtomic(p, dst)
+func stableManager(v string) bool {
+	return validTag(v) && semver.Prerelease(v) == ""
+}
+
+func managerUpgrade(installed, target string) bool {
+	return stableManager(installed) && stableManager(target) && semver.Compare(target, installed) > 0
+}
+
+func (c candidate) managerUpdate() bool {
+	return managerUpgrade(version, c.Version) && c.Name == strings.ReplaceAll(platform.ManagerArchive, "{tag}", c.Version) &&
+		strings.EqualFold(c.URL, "https://github.com/"+project+"/releases/download/"+c.Version+"/"+c.Name) && storage.ValidHash(c.Hash)
 }
 func readLimit(r io.Reader, max int64) ([]byte, error) {
 	b, e := io.ReadAll(io.LimitReader(r, max+1))

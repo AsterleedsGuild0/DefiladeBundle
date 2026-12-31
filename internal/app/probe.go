@@ -35,6 +35,11 @@ func probeSummary(results map[string]transport.Measurement) (level, summary stri
 
 var errProxyTLS = errors.New("代理 TLS 握手提前关闭（EOF），请检查节点和 DNS，混合端口可尝试 socks5:// 本机解析")
 
+// Only locally composed messages may bypass the legacy string filter.
+type requestFailure string
+
+func (e requestFailure) Error() string { return string(e) }
+
 func probeError(err error) string {
 	var dns *net.DNSError
 	var cert *tls.CertificateVerificationError
@@ -42,9 +47,12 @@ func probeError(err error) string {
 	var syntax *json.SyntaxError
 	var field *json.UnmarshalTypeError
 	var quota *quotaError
+	var failure requestFailure
 	switch {
 	case errors.As(err, &quota):
-		return quota.Error()
+		return quota.summary()
+	case errors.As(err, &failure):
+		return failure.Error()
 	case errors.Is(err, context.Canceled):
 		return "已取消"
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &networkErr) && networkErr.Timeout():
@@ -64,7 +72,7 @@ func probeError(err error) string {
 }
 
 var probeHTTPStatus = regexp.MustCompile(`\bHTTP [1-5][0-9]{2}\b`)
-var probeQuota = regexp.MustCompile(`^GitHub API 限额已用完，([01][0-9]|2[0-3]):[0-5][0-9] 恢复$`)
+var probeQuota = regexp.MustCompile(`^(HTTP (403|429)：)?GitHub API (限额已用完|触发次级限流)，(请稍后重试|请在 ([01][0-9]|2[0-3]):[0-5][0-9] 后重试|([01][0-9]|2[0-3]):[0-5][0-9] 恢复)$`)
 
 // Older settings may contain raw request errors, including URLs and response headers.
 func probeReason(reason string) string {
@@ -87,6 +95,8 @@ func probeReason(reason string) string {
 			return status + "：API 配额已用尽"
 		case strings.Contains(reason, "次级限流"):
 			return status + "：触发次级限流"
+		case status == "HTTP 403":
+			return status + "：访问受限"
 		case status == "HTTP 429":
 			return status + "：请求过于频繁"
 		}

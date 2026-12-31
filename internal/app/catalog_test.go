@@ -3,8 +3,10 @@ package app
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
+	resources "github.com/AsterleedsGuild0/DefiladeBundle/internal/catalog"
 	transport "github.com/AsterleedsGuild0/DefiladeBundle/internal/network"
 	"github.com/AsterleedsGuild0/DefiladeBundle/internal/storage"
 	widgets "github.com/AsterleedsGuild0/DefiladeBundle/internal/ui"
@@ -16,6 +18,52 @@ import (
 	"testing"
 	"time"
 )
+
+func TestLoaderOfficialFallback(t *testing.T) {
+	base, err := parseLoader(resources.Baseline)
+	must(t, err)
+	next := base
+	next.Revision++
+	raw, err := json.Marshal(next)
+	must(t, err)
+	api, err := json.Marshal(map[string]any{"encoding": "base64", "content": raw})
+	must(t, err)
+	for _, tc := range []struct {
+		name        string
+		rawStatus   int
+		apiStatus   int
+		apiBody     string
+		want        int
+		wantMessage string
+	}{
+		{"Raw works without API", 200, 0, "", next.Revision, ""},
+		{"Raw unavailable", 502, 200, string(api), next.Revision, ""},
+		{"offline", 502, 503, "", base.Revision, "使用内置 DFL 清单"},
+		{"malformed file", 502, 200, `{"encoding":"base64","content":"!"}`, 0, "清单格式错误"},
+		{"invalid manifest", 502, 200, `{"encoding":"base64","content":"e30="}`, 0, "不兼容的 DFL 清单"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := fakeNetwork(t, "", func(r *http.Request) (int, http.Header, string) {
+				switch r.URL.String() {
+				case "https://raw.githubusercontent.com/AsterleedsGuild0/DefiladeBundle/main/internal/catalog/dfl.json":
+					return tc.rawStatus, nil, string(raw)
+				case "https://api.github.com/repos/AsterleedsGuild0/DefiladeBundle/contents/internal/catalog/dfl.json?ref=main":
+					if tc.apiStatus == 0 {
+						t.Fatal("spent API quota despite successful Raw response")
+					}
+					return tc.apiStatus, nil, tc.apiBody
+				default:
+					t.Fatalf("unexpected manifest request: %s", r.URL)
+					return 404, nil, ""
+				}
+			})
+			d, err := n.loader(t.Context())
+			if d.Revision != tc.want || (err == nil) != (tc.wantMessage == "") || err != nil && !strings.Contains(err.Error(), tc.wantMessage) {
+				t.Fatalf("revision %d, error %v", d.Revision, err)
+			}
+		})
+	}
+}
 
 func TestMixedCatalog(t *testing.T) {
 	cfg := defaultSettings()

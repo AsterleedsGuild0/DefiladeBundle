@@ -30,9 +30,13 @@ type network struct {
 	client    *http.Client
 	progress  func(string, float64)
 	blocked   map[string]bool
-	quota     *quotaError
-	usage     apiUsage
-	badToken  bool
+	usage     apiQuotas
+
+	tokenNotice    string
+	repoDenied     map[string]string
+	quota          *quotaError
+	anonymousQuota *quotaError
+	probeDetail    string
 
 	fallbackUsed, fallbackFailed bool
 }
@@ -42,8 +46,17 @@ func connect(c transport.Settings, progress func(string, float64)) (*network, er
 	if e != nil {
 		return nil, e
 	}
-	return &network{cfg: c, client: client, progress: progress, blocked: map[string]bool{}}, nil
+	// net/http may forward Authorization to subdomains and other ports.
+	redirect := client.CheckRedirect
+	client.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		if !githubAPIChain(r) {
+			r.Header.Del("Authorization")
+		}
+		return redirect(r, via)
+	}
+	return &network{cfg: c, client: client, progress: progress, blocked: map[string]bool{}, tokenNotice: tokenIssue(c.Token)}, nil
 }
+
 func normalize(c *transport.Settings) {
 	c.TimeoutSeconds = int(c.Timeout() / time.Second)
 	if c.NetworkVersion == 0 {
@@ -117,6 +130,15 @@ func (n *network) request(ctx context.Context, client *http.Client, addr string,
 	if !transport.SecureURL(addr) {
 		return nil, errors.New("只允许无凭据的 HTTPS 地址")
 	}
+	api := strings.HasPrefix(addr, githubAPI)
+	if api {
+		if n.quota != nil && (n.quota.secondary || n.quota.token == (headers.Get("Authorization") != "")) {
+			return nil, n.quota
+		}
+		if n.anonymousQuota != nil && headers.Get("Authorization") == "" {
+			return nil, n.anonymousQuota
+		}
+	}
 	req, e := http.NewRequestWithContext(ctx, http.MethodGet, addr, nil)
 	if e != nil {
 		return nil, errors.New("地址错误")
@@ -125,6 +147,35 @@ func (n *network) request(ctx context.Context, client *http.Client, addr string,
 		req.Header[k] = v
 	}
 	req.Header.Set("User-Agent", platform.Manager+"/"+version)
+	r, e := n.send(ctx, client, req)
+	if e != nil {
+		return nil, e
+	}
+	if api {
+		n.observeQuota(r)
+	}
+	if r.StatusCode != 200 && r.StatusCode != 304 && r.StatusCode != 206 {
+		defer r.Body.Close()
+		if api && githubAPIChain(r.Request) {
+			token := r.Request.Header.Get("Authorization") != ""
+			e = n.refused(r, token)
+			var q *quotaError
+			if !errors.As(e, &q) {
+				n.probeDetail = e.Error()
+			} else if !token && !q.secondary && n.cfg.Token != "" && tokenIssue(n.cfg.Token) == "" {
+				// A repository's anonymous fallback does not spend the token's quota.
+				n.anonymousQuota = q
+			} else {
+				n.quota = q
+			}
+			return nil, e
+		}
+		return nil, fmt.Errorf("%s HTTP %d", req.URL.Hostname(), r.StatusCode)
+	}
+	return r, nil
+}
+
+func (n *network) send(ctx context.Context, client *http.Client, req *http.Request) (*http.Response, error) {
 	var handshake atomic.Bool
 	if n.cfg.Mode == transport.Custom {
 		trace := &httptrace.ClientTrace{
@@ -147,26 +198,34 @@ func (n *network) request(ctx context.Context, client *http.Client, addr string,
 			e = context.Cause(ctx)
 		}
 		if errors.Is(e, context.DeadlineExceeded) {
-			return nil, fmt.Errorf("%s：等待响应超时（%w），可在网络设置中增加请求超时", host, e)
+			return nil, fmt.Errorf("%s：等待响应超时（%w），可在网络设置中增加请求超时", host, context.DeadlineExceeded)
 		}
 		if handshake.Load() && (errors.Is(e, io.EOF) || errors.Is(e, io.ErrUnexpectedEOF)) {
-			return nil, fmt.Errorf("%s：%w：%w", host, errProxyTLS, e)
+			return nil, fmt.Errorf("%s：%w", host, errProxyTLS)
 		}
-		return nil, fmt.Errorf("%s：%w", host, e)
-	}
-	if strings.HasPrefix(addr, githubAPI) {
-		n.observeQuota(r)
-	}
-	if r.StatusCode != 200 && r.StatusCode != 304 && r.StatusCode != 206 {
-		r.Body.Close()
-		if strings.HasPrefix(addr, githubAPI) {
-			if e := refused(r, req.Header.Get("Authorization") != ""); e != nil {
-				return nil, e
-			}
+		if errors.Is(e, context.Canceled) {
+			return nil, context.Canceled
 		}
-		return nil, fmt.Errorf("%s HTTP %d，Retry-After: %s", req.URL.Host, r.StatusCode, r.Header.Get("Retry-After"))
+		return nil, fmt.Errorf("%s：%w", host, requestFailure(probeError(e)))
 	}
 	return r, nil
+}
+
+func githubRepo(path string) string {
+	path, ok := strings.CutPrefix(path, "/repos/")
+	if !ok {
+		return ""
+	}
+	owner, rest, ok := strings.Cut(path, "/")
+	if !ok {
+		return ""
+	}
+	name, _, _ := strings.Cut(rest, "/")
+	repo := path[:len(owner)+1+len(name)]
+	if !repoPattern.MatchString(repo) {
+		return ""
+	}
+	return repo
 }
 
 type cached struct {
@@ -185,21 +244,33 @@ func (n *network) metadata(ctx context.Context, addr string) ([]byte, error) {
 	if storage.LoadJSON(path, &prev) == nil && prev.ETag != "" {
 		h.Set("If-None-Match", prev.ETag)
 	}
-	if strings.HasPrefix(addr, githubAPI) {
-		if n.quota != nil {
-			return nil, n.quota
-		}
-		if n.cfg.Token != "" {
+	var repo string
+	if strings.HasPrefix(addr, githubAPI) && n.cfg.Token != "" && n.tokenNotice == "" {
+		path, _, _ := strings.Cut(addr[len(githubAPI)-1:], "?")
+		repo = strings.ToLower(githubRepo(path))
+		if n.repoDenied[repo] == "" {
 			h.Set("Authorization", "Bearer "+n.cfg.Token)
 		}
 	}
 	r, e := n.get(ctx, addr, h)
-	if errors.Is(e, errToken) {
-		n.badToken, n.cfg.Token = true, ""
-		return n.metadata(ctx, addr)
+	if h.Get("Authorization") != "" && (errors.Is(e, authFailed) || repo != "" && errors.Is(e, accessDenied)) {
+		reason := e.Error()
+		if errors.Is(e, authFailed) {
+			n.tokenNotice = reason
+		} else {
+			if n.repoDenied == nil {
+				n.repoDenied = make(map[string]string)
+			}
+			n.repoDenied[repo] = reason
+		}
+		n.probeDetail = ""
+		h.Del("Authorization")
+		r, e = n.get(ctx, addr, h)
+		if e != nil {
+			e = fmt.Errorf("%s；匿名请求失败：%w", reason, e)
+		}
 	}
 	if e != nil {
-		errors.As(e, &n.quota)
 		return nil, e
 	}
 	defer r.Body.Close()
@@ -461,6 +532,7 @@ func (n *network) probe(ctx context.Context, m transport.Endpoint, a candidate, 
 	return result
 }
 func (n *network) measure(ctx context.Context, all bool) map[string]transport.Measurement {
+	n.probeDetail = ""
 	d, _ := parseLoader(resources.Baseline)
 	raw := candidate{URL: "https://raw.githubusercontent.com/" + loaderRepo + "/" + d.Commit + "/packages/core/files/dfl/RELEASE", Hash: d.Files["dfl/RELEASE"]}
 	start := time.Now()
@@ -472,10 +544,11 @@ func (n *network) measure(ctx context.Context, all bool) map[string]transport.Me
 	asset, err := n.prepareRelease(ctx, official[0], best, apiErr)
 	var unavailable transport.Measurement
 	if err != nil {
+		var q *quotaError
 		switch {
-		case n.quota != nil && errors.Is(err, n.quota):
+		case errors.As(err, &q):
 			unavailable.Err = fallbackUnavailable
-		case apiErr != nil && n.quota == nil:
+		case apiErr != nil && !errors.As(apiErr, &q):
 			unavailable.Err = "官方 API 不可用"
 		default:
 			unavailable.Err = probeError(err)

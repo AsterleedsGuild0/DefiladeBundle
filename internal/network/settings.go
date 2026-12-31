@@ -35,6 +35,12 @@ type Settings struct {
 	NetworkVersion                    int
 	TimeoutSeconds                    int
 	Timings                           map[string]Measurement
+	TimingsAt                         time.Time `json:",omitzero"`
+}
+
+func (c *Settings) ClearTimings() {
+	c.Timings = nil
+	c.TimingsAt = time.Time{}
 }
 
 func (c Settings) SecretKey() string { return "proxy-" + storage.Digest([]byte(c.Proxy+"\x00"+c.User)) }

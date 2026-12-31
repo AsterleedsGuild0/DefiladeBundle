@@ -202,8 +202,8 @@ func (a *desktop) settingsPage() {
 			ui.Spacer()
 			a.button("项目主页", func() { mygo.Shell.OpenExternal("https://github.com/" + project) })
 		})
-		if newer(a.update.Version, version) {
-			a.button("下载 "+a.update.Version, a.downloadUpdate)
+		if a.update.managerUpdate() {
+			a.button("下载 "+a.update.Version, a.askUpdate)
 			ui.Text(a.update.Notes)
 		}
 	})

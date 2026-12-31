@@ -11,6 +11,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -20,12 +21,19 @@ func (a *desktop) networkPage() {
 	timeout := ui.NewSignal(strconv.Itoa(int(a.cfg.Timeout() / time.Second)))
 	mode, addr, user, password, strategy := ui.NewSignal(a.cfg.Mode), ui.NewSignal(a.cfg.Proxy), ui.NewSignal(a.cfg.User), ui.NewSignal(a.cfg.Password), ui.NewSignal(a.cfg.Strategy)
 	token := ui.NewSignal(a.cfg.Token)
-	save := func() bool {
+	type verification struct{ token, message string }
+	result := ui.NewSignal(verification{})
+	draft := func() (transport.Settings, bool) {
 		c := a.cfg
+		c.Token = strings.TrimSpace(token.Peek())
+		if issue := tokenIssue(c.Token); issue != "" {
+			a.record("网络设置", "提示", issue)
+			return c, false
+		}
 		seconds, err := strconv.Atoi(strings.TrimSpace(timeout.Peek()))
 		if err != nil || seconds < 1 || seconds > 600 {
 			a.notify("请求超时须为 1–600 秒的整数")
-			return false
+			return c, false
 		}
 		c.TimeoutSeconds = seconds
 		c.Mode = mode.Peek()
@@ -33,9 +41,36 @@ func (a *desktop) networkPage() {
 		c.User = user.Peek()
 		c.Password = password.Peek()
 		c.Strategy = strategy.Peek()
-		c.Token = strings.TrimSpace(token.Peek())
-		if !tokenPattern.MatchString(c.Token) {
-			a.notify("GitHub 令牌含有无效字符")
+		return c, true
+	}
+	verify := func() {
+		c, ok := draft()
+		if !ok {
+			return
+		}
+		if c.Token == "" {
+			a.record("验证令牌", "提示", "请先填写细粒度令牌，留空保存将使用匿名请求")
+			return
+		}
+		result.Set(verification{})
+		a.runWith(c, "验证令牌", func(ctx context.Context, n *network) (func(), string, error) {
+			err := n.verifyToken(ctx)
+			msg := "GitHub 已接受此令牌"
+			if err != nil {
+				msg = err.Error()
+			}
+			v := verification{c.Token, msg}
+			if err == nil {
+				if quota := n.quotaText(); quota != "" {
+					v.message += " · " + quota
+				}
+			}
+			return func() { result.Set(v) }, msg, err
+		})
+	}
+	save := func() bool {
+		c, ok := draft()
+		if !ok {
 			return false
 		}
 		cl, e := transport.HTTPClient(c)
@@ -47,7 +82,7 @@ func (a *desktop) networkPage() {
 		changed := c.Password != a.cfg.Password || c.SecretKey() != a.cfg.SecretKey()
 		newToken := c.Token != a.cfg.Token
 		if changed || newToken || c.Mode != a.cfg.Mode || c.TimeoutSeconds != a.cfg.TimeoutSeconds {
-			c.Timings = nil
+			c.ClearTimings()
 		}
 		if !a.save(c) {
 			return false
@@ -104,7 +139,7 @@ func (a *desktop) networkPage() {
 		widgets.Row(func() {
 			ui.Text("请求超时（秒）").Style(widgets.Strong)
 			ui.Spacer()
-			ui.TextInput(timeout).Placeholder("1–600").Style(s.Width(190))
+			ui.TextInput(timeout).Placeholder("1–600").Label("请求超时输入框").Style(s.Width(190))
 		})
 		widgets.Row(func() {
 			ui.Text("GitHub 下载线路").Style(widgets.Strong)
@@ -124,49 +159,33 @@ func (a *desktop) networkPage() {
 		}).Style(widgets.Muted)
 		widgets.Row(func() {
 			ui.Text("GitHub 令牌（可选）").Style(widgets.Strong)
-			ui.Spacer()
-			ui.Button("创建令牌").Style(widgets.Flat).OnClick(func() { mygo.Shell.OpenExternal(tokenPage) })
-			ui.TextInput(token).Password(true).Placeholder("github_pat_…").Style(s.Width(300))
+			ui.TextInput(token).Password(true).Placeholder("github_pat_…").Label("GitHub 令牌输入框").Style(s.Basis(0), s.Grow(1), s.MinWidth(0))
+			a.button("验证令牌", verify)
+			ui.Button("创建细粒度令牌").Style(widgets.Flat).OnClick(func() { mygo.Shell.OpenExternal(tokenPage) })
 		})
-		ui.Text("检查更新使用 GitHub API，匿名时每个 IP 每小时限 60 次，填写令牌后为 5000 次。创建时不要勾选任何权限。令牌保存在系统密钥库，只发送给 api.github.com。").Style(widgets.Muted)
+		ui.Dynamic(func() {
+			value := strings.TrimSpace(token.Get())
+			switch issue := tokenIssue(value); {
+			case issue != "":
+				ui.Text(issue).Style(widgets.Muted, s.TextColor(widgets.Red))
+			case value == "":
+				ui.Text("留空使用匿名额度（每个 IP 每小时 60 次）。仅支持细粒度令牌（Fine-grained PAT）。").Style(widgets.Muted)
+			default:
+				msg := "细粒度令牌（Fine-grained PAT）· 可先验证再保存"
+				if v := result.Get(); v.token == value {
+					msg = "上次验证 · " + v.message
+				}
+				ui.Text(msg).Style(widgets.Muted)
+			}
+		})
+		ui.Text("公开仓库无需额外权限。验证不会保存设置；保存后令牌存入系统密钥库，只发给 api.github.com。").Style(widgets.Muted)
 		widgets.Row(func() {
 			ui.PrimaryButton("保存设置").Disabled(a.busy).OnClick(func() { save() })
 			a.button("保存并测速", func() {
 				if !save() {
 					return
 				}
-				a.run("线路测速", func(ctx context.Context, n *network) (func(), string, error) {
-					res := n.measure(ctx, routeName(n.cfg.Strategy) != transport.Only)
-					if ctx.Err() != nil {
-						return nil, "", ctx.Err()
-					}
-					quota := n.quotaText()
-					notices := n.notices()
-					return func() {
-						c := a.cfg
-						c.Timings = res
-						if !a.save(c) {
-							a.record("线路测速", "失败", "测速结果保存失败，仍显示上次结果")
-							return
-						}
-						a.probeQuota = quota
-						a.invalidate()
-						level, summary := probeSummary(res)
-						if rate, _ := res[transport.Only+"/release"].Sample(true); rate != "—" {
-							summary = "官方附件 " + rate + " · " + summary
-						}
-						if level != "成功" {
-							summary += "；请在网络设置查看失败原因"
-						}
-						if len(notices) > 0 {
-							if level == "成功" {
-								level = "提示"
-							}
-							summary += "；" + strings.Join(notices, "；")
-						}
-						a.record("线路测速", level, summary)
-					}, "", nil
-				})
+				a.run("线路测速", a.measureRoutes)
 			})
 			if a.cfg.Strategy != transport.Only {
 				a.button("刷新镜像列表", a.refreshMirrors)
@@ -175,6 +194,14 @@ func (a *desktop) networkPage() {
 	})
 	ui.Column().Style(widgets.Card).Children(func() {
 		timings := a.cfg.Timings
+		if len(timings) == 0 {
+			ui.Text("尚未测速").Style(widgets.Strong)
+		} else if a.cfg.TimingsAt.IsZero() {
+			ui.Text("历史测速 · 时间未知").Style(widgets.Strong)
+		} else {
+			ui.Text("上次测速 · " + a.cfg.TimingsAt.Local().Format(time.DateTime)).Style(widgets.Strong)
+		}
+		ui.Text("「检查更新」不会刷新测速结果。下方记录仅反映测速时的情况，点击「保存并测速」可重新测试。").Style(widgets.Muted)
 		api := timings["api"]
 		widgets.Row(func() {
 			ui.Text("官方 API · " + api.Latency(true)).Style(widgets.Strong)
@@ -184,12 +211,14 @@ func (a *desktop) networkPage() {
 				ui.Text(summary).Style(widgets.Muted)
 			}
 		})
-		if a.probeQuota != "" {
-			ui.Text("上次测速 · " + a.probeQuota).Style(widgets.Muted)
+		if len(timings) > 0 && a.probeQuota != "" {
+			for line := range strings.SplitSeq(a.probeQuota, "\n") {
+				ui.Text("测速时 · " + historicalProbeText(line)).Style(widgets.Muted)
+			}
 		}
 		failure := func(label string, v transport.Measurement) {
 			if v.Err != "" {
-				ui.Text(label+"："+probeReason(v.Err)).Style(widgets.Muted, s.TextColor(widgets.Red))
+				ui.Text("测速时 · " + label + "：" + historicalProbeText(probeReason(v.Err))).Style(widgets.Muted)
 			}
 		}
 		failure("官方 API", api)
@@ -221,6 +250,51 @@ func (a *desktop) networkPage() {
 		ui.Text("版本和校验值始终来自官方。镜像只传输可校验的文件。").Style(widgets.Muted)
 	})
 }
+
+// Recovery times in old measurements and session notices have no date.
+var probeRetry = regexp.MustCompile(`，(请稍后重试|请在 \d\d:\d\d 后重试|\d\d:\d\d(:\d\d)? (恢复|重置|后重试)|\d+ 秒后重试)`)
+
+func historicalProbeText(text string) string {
+	return probeRetry.ReplaceAllString(text, "")
+}
+
+func (a *desktop) measureRoutes(ctx context.Context, n *network) (func(), string, error) {
+	res := n.measure(ctx, routeName(n.cfg.Strategy) != transport.Only)
+	if ctx.Err() != nil {
+		return nil, "", ctx.Err()
+	}
+	completed := time.Now()
+	notices := n.notices()
+	if n.probeDetail != "" {
+		notices = append(notices, n.probeDetail)
+	}
+	quota := strings.TrimSpace(strings.Join(notices, "\n") + "\n" + n.quotaText())
+	return func() {
+		c := a.cfg
+		c.Timings, c.TimingsAt = res, completed
+		if !a.save(c) {
+			a.record("线路测速", "失败", "测速结果保存失败，仍显示上次结果")
+			return
+		}
+		a.probeQuota = quota
+		a.invalidate()
+		level, summary := probeSummary(res)
+		if rate, _ := res[transport.Only+"/release"].Sample(true); rate != "—" {
+			summary = "官方附件 " + rate + " · " + summary
+		}
+		if level != "成功" {
+			summary += "；请在网络设置查看失败原因"
+		}
+		if len(notices) > 0 {
+			if level == "成功" {
+				level = "提示"
+			}
+			summary += "；" + strings.Join(notices, "；")
+		}
+		a.record("线路测速", level, summary)
+	}, "", nil
+}
+
 func (a *desktop) refreshMirrors() {
 	a.run("更新镜像列表", func(ctx context.Context, n *network) (func(), string, error) {
 		b, e := n.metadata(ctx, "https://raw.githubusercontent.com/"+project+"/main/internal/network/mirrors.json")
@@ -236,7 +310,7 @@ func (a *desktop) refreshMirrors() {
 		return func() {
 			c := a.cfg
 			normalize(&c)
-			c.Timings = nil
+			c.ClearTimings()
 			if a.save(c) {
 				a.probeQuota = ""
 				a.invalidate()
