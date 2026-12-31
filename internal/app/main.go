@@ -47,7 +47,11 @@ func (a *desktop) view() {
 					a.mods()
 					return
 				}
-				ui.ScrollView().Style(s.Grow(1), s.Gap(16), s.Width(s.Fill)).Children(func() {
+				gap := float32(16)
+				if page == widgets.Pages[1] {
+					gap = 8
+				}
+				ui.ScrollView().Style(s.Grow(1), s.Gap(gap), s.Width(s.Fill)).Children(func() {
 					switch page {
 					case widgets.Pages[1]:
 						a.loaderPage()
@@ -127,7 +131,12 @@ func (a *desktop) sidebar() {
 	})
 }
 func (a *desktop) directory() {
-	ui.Column().Style(widgets.Card).Children(func() {
+	ui.Column().Style(widgets.Card, s.Dynamic(func() s.Attr {
+		if a.local.Root != "" && !a.editing.Get() {
+			return s.Of(s.Padding(8, 16), s.Gap(6))
+		}
+		return s.Attr{}
+	})).Children(func() {
 		widgets.Row(func() {
 			widgets.Tile("folder", widgets.Blue, widgets.BlueTint)
 			ui.Column().Style(s.Basis(0), s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
@@ -210,7 +219,7 @@ func Run(v, registry, packages, trustRoot string) {
 		secret, _ = mygo.Secrets.Get(tokenKey)
 		cfg.Token = string(secret)
 		a := newDesktop(cfg)
-		a.win = mygo.NewWindow(mygo.WindowOptions{Title: "Defilade MOD Manager", Width: 1080, Height: 750, MinWidth: 940, MinHeight: 640, Content: ui.View(a.view)})
+		a.win = mygo.NewWindow(mygo.WindowOptions{Title: "Defilade MOD Manager", Width: 1200, Height: 800, MinWidth: 940, MinHeight: 640, Content: ui.View(a.view)})
 		a.win.SetIcon(widgets.LogoPNG)
 		a.win.OnReadyToShow(func() {
 			if len(os.Args) == 2 && os.Args[1] == "--ci-capture" {

@@ -198,7 +198,7 @@ func TestSESourceAndLocalDFL(t *testing.T) {
 	a.game.Set(root)
 	tt := ui.NewTester(a.view, 940, 640)
 	must(t, tt.Click(widgets.Pages[1]))
-	if !tt.HasText("加载器列表") || !tt.HasText("停用") || !tt.HasText("完整性检查") || tt.HasText("同时启用") {
+	if !tt.HasText("加载器列表") || !tt.HasText("停用") || !tt.HasText("手动导入") || !tt.HasText("内置直装") || tt.HasText("同时启用") {
 		t.Fatal(tt.Texts())
 	}
 	for _, id := range []string{"test", "se:test"} {

@@ -40,7 +40,7 @@ type desktop struct {
 	update                            candidate
 	games                             []string
 	page, status, query, filter, game *ui.Signal[string]
-	loaderFilter                      *ui.Signal[string]
+	loaderFilter, sourceFilter        *ui.Signal[string]
 	busy, editing                     *ui.Signal[bool]
 	health                            *ui.Signal[backupInfo]
 	activity                          *ui.Signal[[]event]
@@ -62,6 +62,7 @@ func newDesktop(c transport.Settings) *desktop {
 	d, _ := parseLoader(resources.Baseline)
 	a := &desktop{cfg: c, dfl: d, items: builtinItems(), local: empty(""), picks: map[string]*ui.Signal[bool]{}, page: ui.NewSignal(widgets.Pages[0]), status: ui.NewSignal("就绪"), game: ui.NewSignal(c.Game), query: ui.NewSignal(""), filter: ui.NewSignal("全部"), busy: ui.NewSignal(false), editing: ui.NewSignal(false), revision: ui.NewSignal(0), progress: ui.NewSignal(-1.0)}
 	a.loaderFilter = ui.NewSignal(allLoaders)
+	a.sourceFilter = ui.NewSignal(allSources)
 	a.health = ui.NewSignalFunc(backupInfo{Title: "尚未选择游戏"}, nil)
 	a.activity = ui.NewSignalFunc([]event(nil), nil)
 	a.sourceInfo = map[string]string{}
@@ -296,7 +297,7 @@ func (a *desktop) refresh() {
 			if ctx.Err() != nil {
 				return nil, "", ctx.Err()
 			}
-			if it.Err != "" || it.Registry != nil || it.Mod.Provider == "manual" {
+			if it.Err != "" || it.Registry != nil {
 				continue
 			}
 			n.progress("检查 "+it.Mod.Name, -1)

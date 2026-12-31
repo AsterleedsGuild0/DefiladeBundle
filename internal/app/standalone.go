@@ -12,15 +12,10 @@ import (
 	"strings"
 )
 
-const (
-	trainerDownload = "https://sczmlp.lanzoum.com/b0o0lpded"
-	trainerCode     = "1yxe"
-	togglePlugin    = "切换 MOD"
-)
+const togglePlugin = "切换 MOD"
 
 var builtins = slices.Concat(official, []mod{
 	{ID: kinds.Hid, Name: standalone[kinds.Hid].name, Author: "Minidoracat", Homepage: "https://github.com/Minidoracat/Defilade_zh", Provider: "github", Repo: "Minidoracat/Defilade_zh", Archive: "Defilade_zh-win64-{tag}.zip", Source: "官方"},
-	{ID: kinds.Trainer, Name: standalone[kinds.Trainer].name, Author: "sczmlp", Homepage: "https://space.bilibili.com/1088936468", Provider: "manual", Source: localSource},
 })
 
 func builtinItems() map[string]item {
