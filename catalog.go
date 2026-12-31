@@ -385,16 +385,17 @@ func (n *network) checkRelease(ctx context.Context, best candidate) (candidate, 
 	}
 	return best, nil
 }
-func (n *network) update(ctx context.Context, c candidate) (string, error) {
-	if !validTag(c.Version) || semver.Prerelease(c.Version) != "" || semver.Compare(c.Version, version) <= 0 || c.Name != strings.ReplaceAll(managerArchive, "{tag}", c.Version) {
-		return "", errors.New("没有适用的新版管理器")
-	}
-	p, e := n.download(ctx, c, "release")
-	if e != nil {
-		return "", e
-	}
-	dst := filepath.Join(dataDir, "downloads", c.Name)
-	return dst, copyAtomic(p, dst)
+func stableManager(v string) bool {
+	return validTag(v) && semver.Prerelease(v) == ""
+}
+
+func managerUpgrade(installed, target string) bool {
+	return stableManager(installed) && stableManager(target) && semver.Compare(target, installed) > 0
+}
+
+func (c candidate) managerUpdate() bool {
+	return managerUpgrade(version, c.Version) && c.Name == strings.ReplaceAll(managerArchive, "{tag}", c.Version) &&
+		strings.EqualFold(c.URL, "https://github.com/"+project+"/releases/download/"+c.Version+"/"+c.Name) && validHash(c.Hash)
 }
 func readLimit(r io.Reader, max int64) ([]byte, error) {
 	b, e := io.ReadAll(io.LimitReader(r, max+1))

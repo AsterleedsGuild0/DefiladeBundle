@@ -11,6 +11,11 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if root := os.Getenv("DFM_HANDOFF_TEST_DIR"); root != "" {
+		dataDir = root
+		testManagerProcess()
+		return
+	}
 	dir, err := os.MkdirTemp("", "dfm-tests-")
 	if err != nil {
 		panic(err)

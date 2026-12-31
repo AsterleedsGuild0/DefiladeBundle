@@ -79,6 +79,11 @@ func (a *desktop) view() {
 			})
 		})
 	})
+	ui.AlertDialog(a.confirmUpdate, func() string {
+		return "更新管理器 · " + version + " → " + a.update.Version
+	}, "下载并校验官方安装包后，管理器会自动关闭、替换程序并重启。若新版无法启动，将尝试恢复旧版。\n\n已保存的设置和 MOD 不变。若有未保存的修改，请先取消并保存。",
+		ui.AlertButton{Label: "取消"},
+		ui.AlertButton{Label: "下载并重启", OnClick: a.downloadUpdate})
 }
 func (a *desktop) sidebar() {
 	ui.Column().Style(s.Width(190), s.Height(s.Fill), s.Background(rail), s.Padding(24, 14), s.Gap(7)).Children(func() {
@@ -118,8 +123,8 @@ func (a *desktop) sidebar() {
 		}
 		ui.Dynamic(func() {
 			a.revision.Get()
-			if newer(a.update.Version, version) {
-				ui.PrimaryButton("更新至 " + a.update.Version).Disabled(a.busy).OnClick(a.downloadUpdate)
+			if a.update.managerUpdate() {
+				ui.PrimaryButton("更新至 " + a.update.Version).Disabled(a.busy).OnClick(a.askUpdate)
 			}
 		})
 		ui.Text(version).Style(muted, s.FontSize(11), s.Padding(0, 11))
@@ -179,11 +184,11 @@ func (a *desktop) directory() {
 				ui.TextInput(a.game).ReadOnly(a.busy).Placeholder("输入或粘贴路径").Style(s.Grow(1))
 				a.button("浏览", a.pickDir)
 				a.button("自动检测", func() { a.scan(false) })
-				ui.PrimaryButton("应用").Disabled(a.busy).OnClick(func() { a.selectGame(a.game.Peek()) })
+				ui.PrimaryButton("应用").Disabled(a.busy).OnClick(func() { a.selectGame(a.game.Peek(), false) })
 			})
 			if len(a.games) > 1 {
 				for _, p := range a.games {
-					a.button(p, func() { a.selectGame(p) })
+					a.button(p, func() { a.selectGame(p, false) })
 				}
 			}
 		})
@@ -535,6 +540,16 @@ func (a *desktop) openTrainer() {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == updateHelper {
+		if err := applyManagerUpdate(); err != nil {
+			logEvent("失败  更新管理器  " + err.Error())
+		}
+		return
+	}
+	restarting := len(os.Args) == 5 && os.Args[1] == updateRestart
+	if !restarting && managerUpdateInProgress() {
+		return
+	}
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
@@ -559,12 +574,18 @@ func main() {
 				go a.capture()
 				return
 			}
-			a.host.Post(func() { a.scan(true) })
+			a.host.Post(func() {
+				if restarting {
+					a.managerRestarted()
+				} else {
+					a.scan(true)
+				}
+			})
 			if registryConfigured() {
 				go func() {
 					for range time.Tick(30 * time.Minute) {
 						a.host.Post(func() {
-							if !a.busy.Peek() && a.cfg.CheckUpdates && !a.cfg.RegistryDisabled && !pendingGame(a.local) {
+							if !a.busy.Peek() && !a.confirmUpdate.Peek() && a.cfg.CheckUpdates && !a.cfg.RegistryDisabled && !pendingGame(a.local) {
 								a.refresh()
 							}
 						})
