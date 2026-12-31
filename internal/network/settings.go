@@ -35,12 +35,16 @@ type Settings struct {
 	NetworkVersion                    int
 	TimeoutSeconds                    int
 	Timings                           map[string]Measurement
-	TimingsAt                         time.Time `json:",omitzero"`
+	TimingsAt                         time.Time              `json:",omitzero"`
+	Downloads                         map[string]Measurement `json:",omitempty"`
+	Comparison                        *RouteComparison       `json:",omitempty"`
 }
 
 func (c *Settings) ClearTimings() {
 	c.Timings = nil
 	c.TimingsAt = time.Time{}
+	c.Downloads = nil
+	c.Comparison = nil
 }
 
 func (c Settings) SecretKey() string { return "proxy-" + storage.Digest([]byte(c.Proxy+"\x00"+c.User)) }
@@ -81,12 +85,17 @@ func (c Settings) Timeout() time.Duration {
 	return time.Duration(c.TimeoutSeconds) * time.Second
 }
 
+type RouteComparison struct {
+	Configured, Direct Measurement
+}
+
 type Measurement struct {
 	At        time.Time `json:",omitzero"`
 	MS        int64
 	Err       string
-	Bytes     int64 `json:",omitempty"`
-	ElapsedNS int64 `json:",omitempty"`
+	Bytes     int64  `json:",omitempty"`
+	ElapsedNS int64  `json:",omitempty"`
+	Phases    Phases `json:",omitzero"`
 }
 
 func (e Endpoint) ConsentKey() string {

@@ -143,10 +143,14 @@ func (a *desktop) runWith(cfg transport.Settings, label string, fn job) {
 		defer cancel()
 		n, e := connect(cfg, func(s string, f float64) { a.host.Post(func() { a.status.Set(s); a.progress.Set(f) }) })
 		var apply func()
+		var downloads map[string]transport.Measurement
 		msg := ""
 		if e == nil {
 			apply, msg, e = fn(ctx, n)
 			n.client.CloseIdleConnections()
+			if e == nil && ctx.Err() == nil {
+				downloads = n.takeDownloads()
+			}
 		}
 		if e != nil {
 			msg = label + "：" + e.Error()
@@ -162,6 +166,7 @@ func (a *desktop) runWith(cfg transport.Settings, label string, fn job) {
 			level = "提示"
 		}
 		a.host.Post(func() {
+			a.mergeDownloads(downloads)
 			a.busy.Set(false)
 			a.record(label, level, msg)
 			if apply != nil {

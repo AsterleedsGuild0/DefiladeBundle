@@ -302,14 +302,25 @@ func (a *desktop) networkPage() {
 func (a *desktop) probePanel(request func(string)) {
 	ui.Column().Style(widgets.Card).Children(func() {
 		timings := a.cfg.Timings
+		compare := ui.NewSignal(false)
 		widgets.Row(func() {
 			ui.Text("线路测速").Style(widgets.Strong)
+			widgets.Badge(probePath(a.cfg), widgets.Blue, widgets.BlueTint)
 			ui.Spacer()
+			if a.cfg.Mode != transport.Direct {
+				a.button("官方直连对照", func() { compare.Set(true) })
+			}
 			a.button("刷新镜像列表", func() { a.run("更新镜像列表", a.refreshMirrors) })
 			ui.PrimaryButton("全部线路测速").Disabled(a.busy).OnClick(func() { request("") })
 		})
-		ui.Text("测速使用已保存的网络设置，不会切换下载线路。测速记录不会随更新检查自动刷新。").Style(widgets.Muted)
-		legacyTime := legacyProbeTime(a.cfg)
+		ui.AlertDialog(compare, "允许本次对照直连 GitHub？",
+			"将分别通过已保存的网络设置和直连下载同一个官方小附件。直连请求不使用管理器代理，不带令牌，可能暴露出口 IP。不会更改设置或参与自动选路。",
+			ui.AlertButton{Label: "开始对照", OnClick: func() { a.run("官方直连对照", a.compareOfficial) }},
+			ui.AlertButton{Label: "取消"})
+		ui.Text("GitHub 官方和第三方镜像都使用已保存的网络设置。测速记录不会随更新检查自动刷新。").Style(widgets.Muted, s.Width(s.Fill))
+		if pair := a.cfg.Comparison; pair != nil {
+			comparisonPanel(probePath(a.cfg), pair)
+		}
 		if len(timings) == 0 {
 			ui.Text("尚未测速").Style(widgets.Muted)
 		} else {
@@ -335,47 +346,12 @@ func (a *desktop) probePanel(request func(string)) {
 				ui.Text("测速时 · " + historicalProbeText(line)).Style(widgets.Muted)
 			}
 		}
-		columns := func(total, rate, sample, raw, measured string) {
-			ui.Text(total).Style(widgets.Muted, s.Width(76))
-			ui.Text(rate).Style(widgets.Muted, s.Width(102))
-			ui.Text(sample).Style(widgets.Muted, s.Width(88))
-			ui.Text(raw).Style(widgets.Muted, s.Width(68))
-			ui.Text(measured).Style(widgets.Muted, s.Width(90))
-		}
-		widgets.Row(func() {
-			ui.Text("线路").Style(widgets.Strong, s.Basis(0), s.Grow(1))
-			columns("附件耗时", "平均下载速率", "样本（字节）", "Raw", "测速时间")
-			ui.Text("操作").Style(widgets.Muted, s.Width(78), s.TextAlign(s.Center))
-		})
-		for _, m := range append([]transport.Endpoint{{Name: transport.Only, Raw: true, Release: true}}, a.cfg.Mirrors...) {
-			asset, hasAsset := timings[m.Name+"/release"]
-			raw, hasRaw := timings[m.Name+"/raw"]
-			label, measured := "测速", "—"
-			if hasAsset || hasRaw {
-				label, measured = "重新测速", "时间未知"
-				at := asset.At
-				if at.IsZero() {
-					at = raw.At
-				}
-				if at.IsZero() {
-					at = legacyTime
-				}
-				if !at.IsZero() {
-					measured = at.Local().Format("01-02 15:04")
-				}
-			}
-			widgets.Row(func() {
-				ui.Text(m.Name).Style(s.Basis(0), s.Grow(1), s.MinWidth(0), s.SingleLine(true)).Tooltip(m.Name + " " + m.Address)
-				rate, sample := asset.Sample(m.Release)
-				columns(asset.Latency(m.Release), rate, sample, raw.Latency(m.Raw), measured)
-				ui.Button(label).Label(m.Name+" "+label).Disabled(a.busy).Style(widgets.Flat, s.Width(78), s.Padding(5, 4)).OnClick(func() { request(m.Name) })
-			})
-		}
+		probeTable(a.cfg, request, a.busy)
 		for _, reason := range probeFailures(timings, a.cfg.Mirrors) {
 			ui.Text("测速时 · "+reason).Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(widgets.Red), s.Background(widgets.RedTint), s.Padding(8, 10), s.Radius(7))
 		}
-		ui.Text("速率按完整附件大小和总耗时计算，包含连接与校验时间。小文件测速仅供参考。").Style(widgets.Muted)
-		ui.Text("版本和校验值始终来自官方。镜像只传输可校验的文件。").Style(widgets.Muted)
+		ui.Text("正文速率从首块读完后估算，不代表带宽。自动选路仍按总耗时排序。").Style(widgets.Muted, s.Width(s.Fill))
+		ui.Text("版本和校验值来自官方。第三方镜像仅传输可校验的文件。").Style(widgets.Muted, s.Width(s.Fill))
 	})
 }
 
@@ -405,15 +381,17 @@ func (a *desktop) refreshMirrors(ctx context.Context, n *network) (func(), strin
 		c := a.cfg
 		if !slices.Equal(list, c.Mirrors) {
 			c.Timings = maps.Clone(c.Timings)
+			c.Downloads = maps.Clone(c.Downloads)
 			for _, old := range c.Mirrors {
 				if !slices.Contains(list, old) {
 					delete(c.Timings, old.Name+"/release")
 					delete(c.Timings, old.Name+"/raw")
+					delete(c.Downloads, old.Name)
 				}
 			}
 			c.Mirrors = list
 			if len(c.Timings) == 0 {
-				c.ClearTimings()
+				c.TimingsAt = time.Time{}
 			}
 			if !a.save(c) {
 				a.record("更新镜像列表", "失败", "无法保存更新后的测速记录")

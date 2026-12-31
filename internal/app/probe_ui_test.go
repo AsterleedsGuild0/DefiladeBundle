@@ -86,6 +86,68 @@ func TestProbeButtonsAndConsent(t *testing.T) {
 	}
 }
 
+func TestProbeComparisonAndDetails(t *testing.T) {
+	before := platform.DataDir
+	platform.DataDir = t.TempDir()
+	defer func() { platform.DataDir = before }()
+	c := defaultSettings()
+	c.Mode, c.Proxy = transport.Custom, "socks5://127.0.0.1:7890"
+	c.Mirrors = []transport.Endpoint{{Name: "Mirror", Address: "https://example.invalid/", Release: true}}
+	at := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	sample := transport.Measurement{At: at, MS: 825, Bytes: 8192, Phases: transport.Phases{
+		ConnNS: int64(400 * time.Millisecond), TLSUnmeasured: true, FirstByteNS: int64(750 * time.Millisecond),
+		Redirects: 1, NewConns: 2, Protocol: "HTTP/2.0", BodyNS: int64(50 * time.Millisecond), BodyBytes: 4096,
+	}}
+	c.Comparison = &transport.RouteComparison{Configured: sample, Direct: transport.Measurement{At: at, Err: "HTTP 503"}}
+	c.Downloads = map[string]transport.Measurement{transport.Only: {At: at, MS: 2000, Bytes: 8 << 20, Phases: transport.Phases{BodyNS: int64(time.Second), BodyBytes: 7 << 20}}}
+	c.Timings = map[string]transport.Measurement{transport.Only + "/release": sample, "Mirror/release": {MS: 215, Bytes: 2048, ElapsedNS: 215000000}}
+	c.TimingsAt = at
+	a := newDesktop(c)
+	a.page.Set(widgets.Pages[4])
+	tt := ui.NewTester(a.view, 940, 1500)
+	defer tt.Close()
+	for _, label := range []string{"SOCKS5 代理 · 总耗时 825 ms", "直连 · HTTP 503", "样本不足", "正文速率 80.0 KiB/s"} {
+		if !tt.HasText(label) {
+			t.Fatalf("missing comparison or legacy state: %s", label)
+		}
+	}
+	must(t, tt.Click("官方直连对照"))
+	if a.busy.Peek() || !tt.HasText("可能暴露出口 IP") || !tt.HasText("开始对照") {
+		t.Fatal("direct request needs informed confirmation")
+	}
+	must(t, tt.Click("取消"))
+	if a.busy.Peek() || a.cfg.Comparison != c.Comparison {
+		t.Fatal("cancelling comparison changed state")
+	}
+	must(t, tt.Click(transport.Only+" 详情"))
+	for _, label := range []string{"HTTP/2.0", "TLS 未单列", "新建连接 2 次", "重定向 1 次", "首块后 4096 字节", "最近一次实际下载", "7.00 MiB/s"} {
+		if !tt.HasText(label) {
+			t.Fatalf("missing detail: %s", label)
+		}
+	}
+	must(t, tt.Click("收起"))
+	must(t, tt.Click("Mirror 详情"))
+	if !tt.HasText("第三方下载镜像 · example.invalid") || !tt.HasText("旧记录没有分段计时") || tt.HasText("最近一次实际下载") {
+		t.Fatal("wrong mirror or unrelated transfer displayed")
+	}
+	must(t, tt.Click("请求超时输入框"))
+	tt.Type("2")
+	must(t, tt.Click("保存设置"))
+	if a.cfg.Comparison != nil || a.cfg.Downloads != nil || tt.HasText("直连 · HTTP 503") {
+		t.Fatal("network settings change retained stale comparison or download")
+	}
+}
+
+func TestProbeNoDirectComparisonWhenAlreadyDirect(t *testing.T) {
+	a := newDesktop(defaultSettings())
+	a.page.Set(widgets.Pages[4])
+	tt := ui.NewTester(a.view, 940, 900)
+	defer tt.Close()
+	if tt.HasExactText("官方直连对照") {
+		t.Fatal("a direct path should not be compared with itself")
+	}
+}
+
 func TestProbeRefreshMirrorsOfficialOnly(t *testing.T) {
 	n := fakeNetwork(t, "", func(r *http.Request) (int, http.Header, string) {
 		if r.URL.Host != "raw.githubusercontent.com" {
@@ -95,6 +157,7 @@ func TestProbeRefreshMirrorsOfficialOnly(t *testing.T) {
 	})
 	n.cfg.Mirrors = []transport.Endpoint{{Name: "A", Address: "https://one.invalid/", Raw: true}, {Name: "B", Address: "https://two.invalid/", Raw: true}}
 	n.cfg.Timings = map[string]transport.Measurement{"A/raw": {MS: 10}, "B/raw": {MS: 20}, "api": {MS: 30}}
+	n.cfg.Downloads = map[string]transport.Measurement{"A": {MS: 100}, "B": {MS: 200}}
 	a := newDesktop(n.cfg)
 	apply, _, err := a.refreshMirrors(t.Context(), n)
 	must(t, err)
@@ -104,5 +167,8 @@ func TestProbeRefreshMirrorsOfficialOnly(t *testing.T) {
 	normalize(&c)
 	if c.Strategy != transport.Only || len(c.Mirrors) != 2 || c.Mirrors[0].Address != "https://changed.invalid/" || len(c.Timings) != 2 || c.Timings["B/raw"].MS != 20 || c.Timings["api"].MS != 30 {
 		t.Fatal("refreshed mirror list or per-address history not retained")
+	}
+	if len(c.Downloads) != 1 || c.Downloads["B"].MS != 200 {
+		t.Fatal("refreshed address reused old download results")
 	}
 }

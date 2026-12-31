@@ -52,8 +52,8 @@ func (a *desktop) measureRoutes(ctx context.Context, n *network, route string) (
 		}
 	}
 	level, summary := probeSummary(res)
-	if rate, _ := res[transport.Only+"/release"].Sample(true); rate != "—" {
-		summary = "官方附件 " + rate + " · " + summary
+	if asset := res[route+"/release"]; route != "" && asset.MS > 0 {
+		summary = "附件 " + asset.Latency(true) + " · 正文速率 " + asset.BodyRate() + " · " + summary
 	}
 	if level != "成功" {
 		summary = probeFailureSummary(probeFailures(res, n.cfg.Mirrors)) + " · " + summary

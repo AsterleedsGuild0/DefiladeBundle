@@ -34,6 +34,7 @@ type network struct {
 	// Protect per-job observations, never I/O or callbacks.
 	mu             sync.Mutex
 	blocked        map[string]bool
+	downloads      map[string]transport.Measurement
 	usage          apiQuotas
 	tokenNotice    string
 	repoDenied     map[string]string
@@ -308,8 +309,7 @@ func (n *network) download(ctx context.Context, a candidate, kind string) (strin
 	}
 	var errs []error
 	for _, m := range n.routes(a.URL, kind) {
-		addr := m.Address + a.URL
-		if e := n.transfer(ctx, addr, dst, a); e == nil {
+		if e := n.transferRoute(ctx, m, kind, dst, a); e == nil {
 			return dst, nil
 		} else {
 			if ctx.Err() != nil {
@@ -326,12 +326,12 @@ func (n *network) download(ctx context.Context, a candidate, kind string) (strin
 	return "", errors.Join(errs...)
 }
 func (n *network) transfer(ctx context.Context, addr, dst string, a candidate) error {
-	return n.receive(ctx, addr, dst, a, false)
+	return n.receive(ctx, addr, dst, a, false, nil)
 }
 
 const rangeSize int64 = 256 << 10
 
-func (n *network) receive(ctx context.Context, addr, dst string, a candidate, segmented bool) error {
+func (n *network) receive(ctx context.Context, addr, dst string, a candidate, segmented bool, sample *transport.Measurement) error {
 	temp := dst + "." + storage.Digest([]byte(addr))[:12] + ".part"
 	tagPath := temp + ".etag"
 	tag, _ := os.ReadFile(tagPath)
@@ -375,7 +375,7 @@ func (n *network) receive(ctx context.Context, addr, dst string, a candidate, se
 		// Some accelerators buffer a complete release asset before sending headers.
 		if !segmented && ctx.Err() == nil && errors.Is(e, context.DeadlineExceeded) && a.Size-offset > rangeSize && strings.HasPrefix(a.URL, "https://github.com/") {
 			n.progress("等待附件超时，改用分段下载 "+a.Name, -1)
-			return n.receive(ctx, addr, dst, a, true)
+			return n.receive(ctx, addr, dst, a, true, sample)
 		}
 		if offset > 0 && !errors.Is(e, context.DeadlineExceeded) && !errors.Is(e, context.Canceled) {
 			os.Remove(tagPath)
@@ -394,7 +394,7 @@ func (n *network) receive(ctx context.Context, addr, dst string, a candidate, se
 		os.Remove(tagPath)
 		if offset > 0 {
 			r.Body.Close()
-			return n.receive(ctx, addr, dst, a, segmented)
+			return n.receive(ctx, addr, dst, a, segmented, sample)
 		}
 		return badHash
 	}
@@ -432,6 +432,7 @@ func (n *network) receive(ctx context.Context, addr, dst string, a candidate, se
 	start := time.Now()
 	initial := offset
 	host := r.Request.URL.Hostname()
+	var body transport.BodyWindow
 	for {
 		timer.Reset(timeout)
 		count, err := r.Body.Read(buf)
@@ -443,6 +444,9 @@ func (n *network) receive(ctx context.Context, addr, dst string, a candidate, se
 			return cause
 		}
 		if count > 0 {
+			if sample != nil {
+				body.Add(count, time.Now())
+			}
 			offset += int64(count)
 			if offset > limit || end > 0 && offset > end {
 				return badHash
@@ -462,6 +466,14 @@ func (n *network) receive(ctx context.Context, addr, dst string, a candidate, se
 			}
 		}
 		if err == io.EOF {
+			if sample != nil {
+				// Each range has its own first read and wait for headers.
+				var part transport.Phases
+				body.Apply(&part)
+				sample.Phases.BodyBytes += part.BodyBytes
+				sample.Phases.BodyNS += part.BodyNS
+				body = transport.BodyWindow{}
+			}
 			if end == a.Size {
 				break
 			}
@@ -496,12 +508,20 @@ func (n *network) receive(ctx context.Context, addr, dst string, a candidate, se
 		os.Remove(temp)
 		return badHash
 	}
+	if sample != nil {
+		sample.Bytes = offset - initial
+	}
 	return os.Rename(temp, dst)
 }
 
 func (n *network) probe(ctx context.Context, m transport.Endpoint, a candidate, kind string) transport.Measurement {
-	start := time.Now()
-	r, e := n.get(ctx, m.Address+a.URL, http.Header{"Accept-Encoding": {"identity"}})
+	client := *n.client
+	if client.Transport == nil {
+		client.Transport = http.DefaultTransport
+	}
+	trace := &probeTransport{RoundTripper: client.Transport, start: time.Now()}
+	client.Transport = trace
+	r, e := n.request(ctx, &client, m.Address+a.URL, http.Header{"Accept-Encoding": {"identity"}})
 	if e != nil {
 		return transport.Measurement{Err: probeError(e)}
 	}
@@ -514,15 +534,36 @@ func (n *network) probe(ctx context.Context, m transport.Endpoint, a candidate, 
 		size = min(size, a.Size)
 	}
 	h := sha256.New()
-	count, e := io.Copy(h, io.LimitReader(r.Body, size+1))
-	if e != nil {
-		return transport.Measurement{Err: probeError(e)}
+	var window transport.BodyWindow
+	body := io.LimitedReader{R: r.Body, N: size + 1}
+	buf := make([]byte, min(body.N, 32<<10))
+	readStart := time.Now()
+	for {
+		nr, err := body.Read(buf)
+		if nr > 0 {
+			now := time.Now()
+			trace.phases.ReadNS = now.Sub(readStart).Nanoseconds()
+			window.Add(nr, now)
+			h.Write(buf[:nr])
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return transport.Measurement{Err: probeError(err)}
+		}
 	}
+	count := size + 1 - body.N
 	if count == 0 || count > size || a.Size > 0 && count != a.Size || !strings.EqualFold(fmt.Sprintf("%x", h.Sum(nil)), a.Hash) {
 		return transport.Measurement{Err: badHash.Error()}
 	}
-	elapsed := time.Since(start)
-	result := transport.Measurement{MS: max(1, elapsed.Milliseconds())}
+	elapsed := time.Since(trace.start)
+	result := transport.Measurement{MS: max(1, elapsed.Milliseconds()), Phases: trace.phases}
+	window.Apply(&result.Phases)
+	switch r.Proto {
+	case "HTTP/1.0", "HTTP/1.1", "HTTP/2.0", "HTTP/3.0":
+		result.Phases.Protocol = r.Proto
+	}
 	// Published checksums identify a release even when its size is unknown.
 	if kind == "release" {
 		result.Bytes = count

@@ -2,7 +2,6 @@ package network
 
 import (
 	"fmt"
-	"strconv"
 	"time"
 )
 
@@ -19,16 +18,16 @@ func (v Measurement) Latency(enabled bool) string {
 	}
 }
 
-func (v Measurement) Sample(enabled bool) (rate, sample string) {
-	if !enabled || v.Err != "" || v.MS <= 0 || v.Bytes <= 0 || v.ElapsedNS <= 0 {
-		return "—", "—"
+// BodyRate excludes the first chunk: it can already be buffered when Read starts.
+func (v Measurement) BodyRate() string {
+	if v.Err != "" || v.MS <= 0 || v.Bytes <= 0 {
+		return "—"
 	}
-	speed := float64(v.Bytes) / time.Duration(v.ElapsedNS).Seconds()
-	rate = "<1 B/s"
-	if speed >= 1 {
-		rate = ByteSize(int64(speed)) + "/s"
+	p := v.Phases
+	if p.BodyNS < int64(time.Millisecond) || p.BodyBytes < 1024 || p.BodyBytes >= v.Bytes {
+		return "样本不足"
 	}
-	return rate, strconv.FormatInt(v.Bytes, 10)
+	return ByteSize(int64(float64(p.BodyBytes)/time.Duration(p.BodyNS).Seconds())) + "/s"
 }
 
 func ByteSize(n int64) string {

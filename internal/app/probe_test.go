@@ -255,7 +255,7 @@ func TestProbeNarrowWindow(t *testing.T) {
 	name := strings.Repeat("长线路名", 12)
 	cfg.Mirrors = []transport.Endpoint{{Name: name, Release: true, Raw: true}}
 	cfg.Timings = map[string]transport.Measurement{
-		name + "/release": {MS: 1000, Bytes: 123456789, ElapsedNS: int64(time.Second)},
+		name + "/release": {MS: 1000, Bytes: 120<<20 + 16384, ElapsedNS: int64(time.Second), Phases: transport.Phases{FirstByteNS: int64(125 * time.Millisecond), ReadNS: int64(850 * time.Millisecond), BodyBytes: 120 << 20, BodyNS: int64(800 * time.Millisecond)}},
 		name + "/raw":     {Err: "请求超时"},
 	}
 	a := newDesktop(cfg)
@@ -264,7 +264,7 @@ func TestProbeNarrowWindow(t *testing.T) {
 	for _, scale := range []float32{1, 1.5, 2} {
 		tt.SetScale(scale)
 		right := float32(0)
-		for _, label := range []string{name, "1000 ms", "117.74 MiB/s", "123456789", "失败", name + " 重新测速"} {
+		for _, label := range []string{name, "1000 ms", "125 ms", "850 ms", "150.00 MiB/s", "失败", name + " 详情", name + " 重新测速"} {
 			box, ok := tt.Find(label)
 			if !ok || box.W <= 0 || box.X < right || box.X+box.W > 940 {
 				t.Fatalf("scale %v: %s %v after %v", scale, label, box, right)
@@ -299,7 +299,7 @@ func TestMeasureQuotaFallbackSample(t *testing.T) {
 	if !strings.Contains(strings.Join(n.notices(), ""), "已改用发布页或本地缓存") {
 		t.Fatal(n.notices())
 	}
-	if rate, sample := got[transport.Only+"/release"].Sample(true); rate == "—" || sample != fmt.Sprint(len(body)) {
+	if sample := got[transport.Only+"/release"]; sample.Bytes != int64(len(body)) || sample.BodyRate() != "样本不足" {
 		t.Fatalf("missing verified fallback sample: %+v", got)
 	}
 }
@@ -329,14 +329,19 @@ func TestProbeRejectsIncompleteOrUnverifiedSample(t *testing.T) {
 }
 
 func TestProbeSampleDisplay(t *testing.T) {
-	verified := transport.Measurement{MS: 1500, Bytes: 3072, ElapsedNS: int64(1500 * time.Millisecond)}
-	if rate, sample := verified.Sample(true); rate != "2.0 KiB/s" || sample != "3072" {
-		t.Fatalf("incorrect average or byte count: %s %s", rate, sample)
+	verified := transport.Measurement{MS: 1500, Bytes: 4096, ElapsedNS: int64(1500 * time.Millisecond), Phases: transport.Phases{BodyBytes: 3072, BodyNS: int64(500 * time.Millisecond)}}
+	if rate := verified.BodyRate(); rate != "6.0 KiB/s" {
+		t.Fatalf("included first chunk or request setup in rate: %s", rate)
 	}
-	for _, v := range []transport.Measurement{{MS: 10}, {MS: 10, Bytes: 1024}, {MS: 10, Bytes: 1024, ElapsedNS: 10000000, Err: "failed"}} {
-		if rate, sample := v.Sample(true); rate != "—" || sample != "—" {
-			t.Fatalf("displayed invalid sample: %s %s", rate, sample)
+	for _, p := range []transport.Phases{{}, {BodyBytes: 3072, BodyNS: 999999}, {BodyBytes: 1023, BodyNS: 100000000}, {BodyBytes: 4096, BodyNS: 100000000}} {
+		verified.Phases = p
+		if rate := verified.BodyRate(); rate != "样本不足" {
+			t.Fatalf("unreliable body rate shown: %s", rate)
 		}
+	}
+	verified.Err = "failed"
+	if rate := verified.BodyRate(); rate != "—" {
+		t.Fatal("failed sample advertised a rate")
 	}
 }
 
