@@ -1,0 +1,419 @@
+package app
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	resources "github.com/AsterleedsGuild0/DefiladeBundle/internal/catalog"
+	platform "github.com/AsterleedsGuild0/DefiladeBundle/internal/game"
+	transport "github.com/AsterleedsGuild0/DefiladeBundle/internal/network"
+	"github.com/AsterleedsGuild0/DefiladeBundle/internal/storage"
+	"io"
+	"net/http"
+	"net/http/httptrace"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"time"
+)
+
+type network struct {
+	catalog   *directory
+	associate func(item) bool
+	cfg       transport.Settings
+	client    *http.Client
+	progress  func(string, float64)
+	blocked   map[string]bool
+	quota     *quotaError
+	usage     apiUsage
+	badToken  bool
+
+	fallbackUsed, fallbackFailed bool
+}
+
+func connect(c transport.Settings, progress func(string, float64)) (*network, error) {
+	client, e := transport.HTTPClient(c)
+	if e != nil {
+		return nil, e
+	}
+	return &network{cfg: c, client: client, progress: progress, blocked: map[string]bool{}}, nil
+}
+func normalize(c *transport.Settings) {
+	c.TimeoutSeconds = int(c.Timeout() / time.Second)
+	if c.NetworkVersion == 0 {
+		if c.Mode != transport.Custom {
+			c.Mode = transport.Direct
+		}
+		c.Strategy = transport.Only
+		c.NetworkVersion = 1
+	}
+	c.Mirrors, _ = transport.ParseMirrors(transport.BuiltinMirrors)
+	if c.Strategy != transport.Only {
+		if b, e := os.ReadFile(filepath.Join(platform.DataDir, "mirrors.json")); e == nil {
+			if list, e := transport.ParseMirrors(b); e == nil {
+				c.Mirrors = list
+			}
+		}
+	}
+	if !slices.Contains(options(*c), c.Strategy) {
+		c.Strategy = transport.Only
+	}
+}
+func options(c transport.Settings) []string {
+	names := []string{transport.Only, transport.Automatic, transport.First}
+	for _, m := range c.Mirrors {
+		names = append(names, m.Name)
+	}
+	return names
+}
+func routeName(strategy string) string {
+	if strategy == "" {
+		return transport.Only
+	}
+	return strategy
+}
+func (n *network) routes(raw, kind string) []transport.Endpoint {
+	origin := transport.Endpoint{Name: transport.Only}
+	u, e := url.Parse(raw)
+	strategy := n.cfg.Strategy
+	if strategy == transport.Only || strategy == "" || e != nil || u.Host != "github.com" && u.Host != "raw.githubusercontent.com" || u.RawQuery != "" {
+		return []transport.Endpoint{origin}
+	}
+	list := []transport.Endpoint{origin}
+	for _, m := range n.cfg.Mirrors {
+		if n.blocked[m.Address] || kind == "raw" && !m.Raw || kind == "release" && !m.Release {
+			continue
+		}
+		if strategy == m.Name {
+			return []transport.Endpoint{m, origin}
+		}
+		if strategy == transport.Automatic || strategy == transport.First {
+			list = append(list, m)
+		}
+	}
+	if strategy == transport.Automatic {
+		rank := func(m transport.Endpoint) int64 {
+			v := n.cfg.Timings[m.Name+"/"+kind].MS
+			if v <= 0 {
+				return 1 << 50
+			}
+			return v
+		}
+		slices.SortStableFunc(list, func(a, b transport.Endpoint) int { return int(rank(a) - rank(b)) })
+	}
+	return list
+}
+func (n *network) get(ctx context.Context, addr string, headers http.Header) (*http.Response, error) {
+	if !transport.SecureURL(addr) {
+		return nil, errors.New("只允许无凭据的 HTTPS 地址")
+	}
+	req, e := http.NewRequestWithContext(ctx, http.MethodGet, addr, nil)
+	if e != nil {
+		return nil, errors.New("地址错误")
+	}
+	for k, v := range headers {
+		req.Header[k] = v
+	}
+	req.Header.Set("User-Agent", platform.Manager+"/"+version)
+	var handshake atomic.Bool
+	if n.cfg.Mode == transport.Custom {
+		trace := &httptrace.ClientTrace{
+			TLSHandshakeStart: func() { handshake.Store(true) },
+			TLSHandshakeDone:  func(_ tls.ConnectionState, err error) { handshake.Store(err != nil) },
+		}
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace))
+	}
+	r, e := n.client.Do(req)
+	if e != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		var ue *url.Error
+		if errors.As(e, &ue) {
+			e = ue.Err
+		}
+		if handshake.Load() && (errors.Is(e, io.EOF) || errors.Is(e, io.ErrUnexpectedEOF)) {
+			return nil, fmt.Errorf("%s：%w：%w", req.URL.Hostname(), errProxyTLS, e)
+		}
+		return nil, fmt.Errorf("%s：%w", req.URL.Hostname(), e)
+	}
+	if strings.HasPrefix(addr, githubAPI) {
+		n.observeQuota(r)
+	}
+	if r.StatusCode != 200 && r.StatusCode != 304 && r.StatusCode != 206 {
+		r.Body.Close()
+		if strings.HasPrefix(addr, githubAPI) {
+			if e := refused(r, req.Header.Get("Authorization") != ""); e != nil {
+				return nil, e
+			}
+		}
+		return nil, fmt.Errorf("%s HTTP %d，Retry-After: %s", req.URL.Host, r.StatusCode, r.Header.Get("Retry-After"))
+	}
+	return r, nil
+}
+
+type cached struct {
+	ETag string
+	Body json.RawMessage
+	At   time.Time
+}
+
+func cacheFile(addr string) string {
+	return filepath.Join(platform.DataDir, "cache", storage.Digest([]byte(addr))+".json")
+}
+func (n *network) metadata(ctx context.Context, addr string) ([]byte, error) {
+	path := cacheFile(addr)
+	var prev cached
+	h := http.Header{}
+	if storage.LoadJSON(path, &prev) == nil && prev.ETag != "" {
+		h.Set("If-None-Match", prev.ETag)
+	}
+	if strings.HasPrefix(addr, githubAPI) {
+		if n.quota != nil {
+			return nil, n.quota
+		}
+		if n.cfg.Token != "" {
+			h.Set("Authorization", "Bearer "+n.cfg.Token)
+		}
+	}
+	r, e := n.get(ctx, addr, h)
+	if errors.Is(e, errToken) {
+		n.badToken, n.cfg.Token = true, ""
+		return n.metadata(ctx, addr)
+	}
+	if e != nil {
+		errors.As(e, &n.quota)
+		return nil, e
+	}
+	defer r.Body.Close()
+	if r.StatusCode == 304 && prev.ETag != "" {
+		return prev.Body, nil
+	}
+	if r.StatusCode != 200 {
+		return nil, errors.New("元数据响应异常")
+	}
+	b, e := readLimit(r.Body, 8<<20)
+	if e != nil {
+		return nil, e
+	}
+	if tag := r.Header.Get("ETag"); tag != "" && json.Valid(b) {
+		_ = storage.SaveJSON(path, cached{tag, b, time.Now()})
+	}
+	return b, nil
+}
+
+var badHash = errors.New("长度或 SHA256 不匹配")
+
+func (n *network) download(ctx context.Context, a candidate, kind string) (string, error) {
+	if !storage.ValidHash(a.Hash) || !transport.SecureURL(a.URL) || a.Size > limit {
+		return "", errors.New("缺少可信下载信息")
+	}
+	if reason := n.catalog.revoked(a.Hash, nil); reason != "" {
+		return "", errors.New(reason)
+	}
+	dst := filepath.Join(platform.DataDir, "cache", strings.ToLower(a.Hash))
+	if h, e := storage.HashFile(dst); e == nil && strings.EqualFold(h, a.Hash) {
+		if st, err := os.Stat(dst); err != nil || a.Size > 0 && st.Size() != a.Size {
+			return "", badHash
+		}
+		return dst, nil
+	}
+	if e := os.MkdirAll(filepath.Dir(dst), 0700); e != nil {
+		return "", e
+	}
+	var errs []error
+	for _, m := range n.routes(a.URL, kind) {
+		addr := m.Address + a.URL
+		if e := n.transfer(ctx, addr, dst, a); e == nil {
+			return dst, nil
+		} else {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			if errors.Is(e, badHash) {
+				n.blocked[m.Address] = true
+			}
+			errs = append(errs, e)
+		}
+	}
+	return "", errors.Join(errs...)
+}
+func (n *network) transfer(ctx context.Context, addr, dst string, a candidate) error {
+	temp := dst + "." + storage.Digest([]byte(addr))[:12] + ".part"
+	tagPath := temp + ".etag"
+	tag, _ := os.ReadFile(tagPath)
+	var offset int64
+	h := http.Header{"Accept-Encoding": {"identity"}}
+	if st, e := os.Stat(temp); e == nil && st.Size() > 0 && st.Size() < a.Size && strings.HasPrefix(string(tag), `"`) {
+		offset = st.Size()
+		h.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+		h.Set("If-Range", string(tag))
+	}
+	r, e := n.get(ctx, addr, h)
+	if e != nil {
+		if offset > 0 {
+			os.Remove(tagPath)
+		}
+		return e
+	}
+	defer r.Body.Close()
+	flag := os.O_CREATE | os.O_WRONLY
+	if r.StatusCode == 206 && offset > 0 && string(tag) == r.Header.Get("ETag") && r.Header.Get("Content-Range") == fmt.Sprintf("bytes %d-%d/%d", offset, a.Size-1, a.Size) {
+		flag |= os.O_APPEND
+	} else if r.StatusCode == 200 {
+		flag |= os.O_TRUNC
+		offset = 0
+	} else {
+		os.Remove(tagPath)
+		if offset > 0 {
+			return n.transfer(ctx, addr, dst, a)
+		}
+		return badHash
+	}
+	hash := sha256.New()
+	if offset > 0 {
+		old, e := os.Open(temp)
+		if e != nil {
+			return e
+		}
+		_, e = io.Copy(hash, old)
+		old.Close()
+		if e != nil {
+			return e
+		}
+	}
+	f, e := os.OpenFile(temp, flag, 0600)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	_ = os.WriteFile(tagPath, []byte(r.Header.Get("ETag")), 0600)
+	buf := make([]byte, 64<<10)
+	last := time.Time{}
+	start := time.Now()
+	initial := offset
+	u, _ := url.Parse(addr)
+	for {
+		count, err := r.Body.Read(buf)
+		if count > 0 {
+			offset += int64(count)
+			if offset > limit || a.Size > 0 && offset > a.Size {
+				return badHash
+			}
+			if _, e = f.Write(buf[:count]); e != nil {
+				return e
+			}
+			hash.Write(buf[:count])
+			if time.Since(last) > 100*time.Millisecond {
+				progress := -1.0
+				if a.Size > 0 {
+					progress = float64(offset) / float64(a.Size)
+				}
+				speed := int64(float64(offset-initial) / max(time.Since(start).Seconds(), 0.01))
+				n.progress("下载 "+a.Name+" · "+u.Hostname()+" · "+transport.ByteSize(speed)+"/s", progress)
+				last = time.Now()
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if e = f.Close(); e != nil {
+		return e
+	}
+	os.Remove(tagPath)
+	if a.Size > 0 && offset != a.Size || !strings.EqualFold(fmt.Sprintf("%x", hash.Sum(nil)), a.Hash) {
+		os.Remove(temp)
+		return badHash
+	}
+	return os.Rename(temp, dst)
+}
+
+func (n *network) probe(ctx context.Context, m transport.Endpoint, a candidate, kind string) transport.Measurement {
+	start := time.Now()
+	r, e := n.get(ctx, m.Address+a.URL, http.Header{"Accept-Encoding": {"identity"}})
+	if e != nil {
+		return transport.Measurement{Err: probeError(e)}
+	}
+	defer r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		return transport.Measurement{Err: fmt.Sprintf("HTTP %d", r.StatusCode)}
+	}
+	size := int64(limit)
+	if a.Size > 0 {
+		size = min(size, a.Size)
+	}
+	h := sha256.New()
+	count, e := io.Copy(h, io.LimitReader(r.Body, size+1))
+	if e != nil {
+		return transport.Measurement{Err: probeError(e)}
+	}
+	if count == 0 || count > size || a.Size > 0 && count != a.Size || !strings.EqualFold(fmt.Sprintf("%x", h.Sum(nil)), a.Hash) {
+		return transport.Measurement{Err: badHash.Error()}
+	}
+	elapsed := time.Since(start)
+	result := transport.Measurement{MS: max(1, elapsed.Milliseconds())}
+	// Published checksums identify a release even when its size is unknown.
+	if kind == "release" {
+		result.Bytes = count
+		result.ElapsedNS = elapsed.Nanoseconds()
+	}
+	return result
+}
+func (n *network) measure(ctx context.Context, all bool) map[string]transport.Measurement {
+	d, _ := parseLoader(resources.Baseline)
+	raw := candidate{URL: "https://raw.githubusercontent.com/" + loaderRepo + "/" + d.Commit + "/packages/core/files/dfl/RELEASE", Hash: d.Files["dfl/RELEASE"]}
+	start := time.Now()
+	best, apiErr := n.githubCandidate(ctx, official[0])
+	result := map[string]transport.Measurement{"api": {MS: max(1, time.Since(start).Milliseconds())}}
+	if apiErr != nil {
+		result["api"] = transport.Measurement{Err: probeError(apiErr)}
+	}
+	asset, err := n.prepareRelease(ctx, official[0], best, apiErr)
+	var unavailable transport.Measurement
+	if err != nil {
+		switch {
+		case n.quota != nil && errors.Is(err, n.quota):
+			unavailable.Err = fallbackUnavailable
+		case apiErr != nil && n.quota == nil:
+			unavailable.Err = "官方 API 不可用"
+		default:
+			unavailable.Err = probeError(err)
+		}
+	}
+	lines := []transport.Endpoint{{Name: transport.Only, Raw: true, Release: true}}
+	if all {
+		lines = append(lines, n.cfg.Mirrors...)
+	}
+	for _, m := range lines {
+		for _, kind := range []string{"release", "raw"} {
+			if ctx.Err() != nil {
+				return result
+			}
+			if kind == "raw" && !m.Raw || kind == "release" && !m.Release {
+				continue
+			}
+			n.progress("测速 · "+m.Name+" / "+kind, -1)
+			file := raw
+			key := m.Name + "/" + kind
+			if kind == "release" {
+				if err != nil {
+					result[key] = unavailable
+					continue
+				}
+				file = asset
+			}
+			result[key] = n.probe(ctx, m, file, kind)
+		}
+	}
+	return result
+}

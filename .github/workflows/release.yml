@@ -3,13 +3,24 @@ on: [push, workflow_dispatch]
 permissions:
   contents: read
 jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      value: ${{ steps.resolve.outputs.value }}
+      tag: ${{ steps.resolve.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: resolve
+        run: bash scripts/version.sh >> "$GITHUB_OUTPUT"
   build:
+    needs: version
     runs-on: windows-2025
     environment: ${{ github.ref_type == 'tag' && 'production' || 'test' }}
     timeout-minutes: 15
-    outputs:
-      tag: ${{ steps.version.outputs.tag }}
     env:
+      VERSION: ${{ needs.version.outputs.value }}
       CGO_ENABLED: '0'
       GOARCH: amd64
     steps:
@@ -19,14 +30,6 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
           go-version-file: go.mod
-      - id: version
-        run: |
-          $v = 'v2.0.0-dev.' + $env:GITHUB_SHA.Substring(0,8)
-          if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
-            $v = $env:GITHUB_REF_NAME
-            "tag=$v" >> $env:GITHUB_OUTPUT
-          }
-          "VERSION=$v" >> $env:GITHUB_ENV
       - name: Check formatting, Go and native UI
         run: |
           if (gofmt -l (git ls-files '*.go')) { throw 'Run gofmt' }
@@ -39,9 +42,9 @@ jobs:
           PACKAGES_URL: ${{ vars.PACKAGES_URL }}
           TUF_ROOT_B64: ${{ vars.TUF_ROOT_B64 }}
         run: |
-          go run github.com/akavel/rsrc@v0.10.2 -arch amd64 -ico assets/icon.ico -o resource_windows_amd64.syso
+          go run github.com/akavel/rsrc@v0.10.2 -arch amd64 -ico assets/icon.ico -o cmd/defilade-manager/resource_windows_amd64.syso
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=$env:VERSION -X main.registryURL=$env:REGISTRY_URL -X main.packagesURL=$env:PACKAGES_URL -X main.registryRootB64=$env:TUF_ROOT_B64" -o dist/DefiladeModManager.exe .
+          go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=$env:VERSION -X main.registryURL=$env:REGISTRY_URL -X main.packagesURL=$env:PACKAGES_URL -X main.registryRootB64=$env:TUF_ROOT_B64" -o dist/DefiladeModManager.exe ./cmd/defilade-manager
       - name: Package and verify extracted application
         run: |
           ./scripts/package.ps1 -Version $env:VERSION
@@ -53,14 +56,16 @@ jobs:
           if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: Windows-amd64
+          name: Windows-${{ env.VERSION }}-amd64
           path: release/
           if-no-files-found: error
   linux:
+    needs: version
     runs-on: ubuntu-24.04
     environment: ${{ github.ref_type == 'tag' && 'production' || 'test' }}
     timeout-minutes: 15
     env:
+      VERSION: ${{ needs.version.outputs.value }}
       CGO_ENABLED: '0'
       GOARCH: amd64
     steps:
@@ -70,10 +75,6 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
           go-version-file: go.mod
-      - run: |
-          v="v2.0.0-dev.${GITHUB_SHA::8}"
-          if [[ $GITHUB_EVENT_NAME == push && $GITHUB_REF_TYPE == tag && $GITHUB_REF_NAME =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then v=$GITHUB_REF_NAME; fi
-          echo "VERSION=$v" >>"$GITHUB_ENV"
       - name: Check Go and native UI
         run: |
           go vet ./...
@@ -86,7 +87,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-1 xvfb xauth dbus fonts-noto-cjk imagemagick
-          go build -trimpath -ldflags "-s -w -X main.version=$VERSION -X main.registryURL=$REGISTRY_URL -X main.packagesURL=$PACKAGES_URL -X main.registryRootB64=$TUF_ROOT_B64" -o dist/DefiladeModManager .
+          go build -trimpath -ldflags "-s -w -X main.version=$VERSION -X main.registryURL=$REGISTRY_URL -X main.packagesURL=$PACKAGES_URL -X main.registryRootB64=$TUF_ROOT_B64" -o dist/DefiladeModManager ./cmd/defilade-manager
           bash scripts/package.sh "$VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
@@ -96,12 +97,12 @@ jobs:
           if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: Linux-amd64
+          name: Linux-${{ env.VERSION }}-amd64
           path: release/
           if-no-files-found: error
   publish:
-    needs: [build, linux]
-    if: needs.build.outputs.tag != ''
+    needs: [version, build, linux]
+    if: needs.version.outputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -111,11 +112,11 @@ jobs:
           pattern: '*-amd64'
       - env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.build.outputs.tag }}
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
           files=("DefiladeModManager-$TAG-windows-amd64.zip" "DefiladeModManager-$TAG-linux-amd64.tar.gz")
-          mv "Windows-amd64/${files[0]}" "Linux-amd64/${files[1]}" .
-          cat Windows-amd64/SHA256SUMS.txt Linux-amd64/SHA256SUMS.txt >SHA256SUMS.txt
+          mv "Windows-$TAG-amd64/${files[0]}" "Linux-$TAG-amd64/${files[1]}" .
+          cat "Windows-$TAG-amd64/SHA256SUMS.txt" "Linux-$TAG-amd64/SHA256SUMS.txt" >SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
           files+=(SHA256SUMS.txt)
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
