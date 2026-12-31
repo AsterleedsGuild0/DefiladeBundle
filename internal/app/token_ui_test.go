@@ -3,11 +3,17 @@ package app
 import (
 	"errors"
 	platform "github.com/AsterleedsGuild0/DefiladeBundle/internal/game"
+	transport "github.com/AsterleedsGuild0/DefiladeBundle/internal/network"
 	widgets "github.com/AsterleedsGuild0/DefiladeBundle/internal/ui"
 	"github.com/egoist/mygo/ui"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestTokenSettings(t *testing.T) {
@@ -42,6 +48,44 @@ func TestTokenSettings(t *testing.T) {
 	}
 }
 
+func TestConnectionUsesUnsavedTokenAndProxy(t *testing.T) {
+	before := platform.DataDir
+	defer func() { platform.DataDir = before }()
+	platform.DataDir = t.TempDir()
+	var attempts atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect || r.Host != "api.github.com:443" || r.Header.Get("Authorization") != "" {
+			t.Error("unexpected proxy request or exposed token")
+		}
+		attempts.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+
+	cfg := defaultSettings()
+	cfg.Mode, cfg.Proxy = transport.Custom, proxy.URL
+	a := newDesktop(cfg)
+	a.page.Set(widgets.Pages[4])
+	tt := ui.NewTester(a.view, 940, 720)
+	defer tt.Close()
+	must(t, tt.Click("GitHub 令牌输入框"))
+	tt.Type("github_pat_private_draft")
+	must(t, tt.Click("测试连接"))
+	deadline := time.Now().Add(3 * time.Second)
+	for a.busy.Peek() && time.Now().Before(deadline) {
+		runtime.Gosched()
+		tt.Frame()
+	}
+	if a.busy.Peek() || attempts.Load() != 2 || len(a.activity.Peek()) != 1 || a.activity.Peek()[0].Level != "失败" {
+		t.Fatalf("expected both API checks to fail through the local proxy: %d attempts, status %s", attempts.Load(), a.status.Peek())
+	}
+	if a.cfg.Token != "" || tt.HasText("private_draft") || !tt.HasText("匿名") || !strings.Contains(a.status.Peek(), "令牌") {
+		t.Fatal("diagnostic lost a result or exposed the draft token")
+	}
+	if _, err := os.Stat(configFile()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("connection check must not save the edited settings")
+	}
+}
 func TestTokenDraft(t *testing.T) {
 	before := platform.DataDir
 	defer func() { platform.DataDir = before }()

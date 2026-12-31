@@ -10,6 +10,8 @@ import (
 	widgets "github.com/AsterleedsGuild0/DefiladeBundle/internal/ui"
 	"github.com/egoist/mygo/ui"
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -29,6 +31,58 @@ func TestProbeLegacyHistory(t *testing.T) {
 	}
 	if tt.HasText("12:34") || tt.HasText("秒后重试") || tt.HasText("尚未测速") {
 		t.Fatal("an old rate limit was presented as current advice or its measurement was lost")
+	}
+}
+
+func TestProbeFailureOrderAndHistory(t *testing.T) {
+	cfg := defaultSettings()
+	cfg.Mirrors = []transport.Endpoint{{Name: "B", Raw: true}, {Name: "A", Release: true}}
+	cfg.Timings = map[string]transport.Measurement{
+		"api":                                   {Err: "HTTP 429：GitHub API 触发次级限流，请在 12:34 后重试"},
+		transport.Only + "/release":             {Err: "官方 API 不可用"},
+		transport.Only + "/raw":                 {Err: "代理 TLS 握手提前关闭（EOF），请检查节点和 DNS，混合端口可尝试 socks5:// 本机解析"},
+		"B/raw":                                 {Err: "请求超时"},
+		"A/release":                             {Err: "mirror.invalid HTTP 503，Retry-After: private-value"},
+		"https://private-value@old.invalid/raw": {Err: "Get https://old.invalid/?token=private-value: EOF"},
+		"private-value":                         {Err: "private-value HTTP 401"},
+		"old/release":                           {MS: 23},
+	}
+	failures := probeFailures(cfg.Timings, cfg.Mirrors)
+	want := []string{
+		"官方 API：HTTP 429：GitHub API 触发次级限流",
+		"GitHub 官方 · 附件：官方 API 不可用",
+		"GitHub 官方 · Raw：代理 TLS 握手提前关闭（EOF），请检查节点和 DNS",
+		"B · Raw：请求超时",
+		"A · 附件：HTTP 503",
+		"未列出的镜像 · Raw：连接提前关闭（EOF）",
+		"未知测速项：HTTP 401：认证失败",
+	}
+	if !slices.Equal(failures, want) {
+		t.Fatalf("unexpected historical failures: %q", failures)
+	}
+	if summary := probeFailureSummary(failures); !strings.Contains(summary, want[0]) || !strings.Contains(summary, "另有 6 项失败") {
+		t.Fatalf("missing first failure or remaining count: %s", summary)
+	}
+	a := newDesktop(cfg)
+	a.page.Set(widgets.Pages[4])
+	tt := ui.NewTester(a.view, 940, 720)
+	defer tt.Close()
+	for _, failure := range want {
+		if !tt.HasText("测速时 · " + failure) {
+			t.Fatalf("missing historical failure: %s", failure)
+		}
+	}
+	if tt.HasText("private-value") || tt.HasText("12:34") || tt.HasText("可尝试 socks5://") {
+		t.Fatal("history exposed a private value or stale advice")
+	}
+}
+
+func TestProbeMirrorFailureSummary(t *testing.T) {
+	const name = "github_pat_private\nhttps://private-value@mirror.invalid"
+	mirrors := []transport.Endpoint{{Name: name, Raw: true}}
+	results := map[string]transport.Measurement{name + "/raw": {Err: "域名解析失败"}}
+	if got := probeFailureSummary(probeFailures(results, mirrors)); got != "镜像 1 · Raw：域名解析失败" {
+		t.Fatalf("unsafe mirror name in status: %q", got)
 	}
 }
 

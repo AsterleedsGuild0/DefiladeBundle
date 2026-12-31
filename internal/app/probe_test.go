@@ -9,10 +9,21 @@ import (
 	"github.com/egoist/mygo/ui"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
 	"testing"
 	"time"
 )
+
+type rawHandshakeEOF struct{ http.RoundTripper }
+
+func (s rawHandshakeEOF) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Hostname() != "raw.githubusercontent.com" {
+		return s.RoundTripper.RoundTrip(req)
+	}
+	httptrace.ContextClientTrace(req.Context()).TLSHandshakeStart()
+	return nil, io.EOF
+}
 
 func TestMeasureOfficialPartialFailure(t *testing.T) {
 	const body = "verified release"
@@ -43,6 +54,18 @@ func TestMeasureOfficialPartialFailure(t *testing.T) {
 	}
 	if level, msg := probeSummary(got); level != "提示" || !strings.Contains(msg, "成功 2 项，失败 1 项") {
 		t.Fatalf("wrong partial result: %s %s", level, msg)
+	}
+
+	n.cfg.Mode, n.cfg.Proxy = transport.Custom, "socks5://127.0.0.1:1080"
+	n.client.Transport = rawHandshakeEOF{n.client.Transport}
+	a := newDesktop(n.cfg)
+	apply, _, err := a.measureRoutes(t.Context(), n)
+	must(t, err)
+	apply()
+	for _, message := range []string{a.status.Peek(), a.activity.Peek()[0].Message} {
+		if !strings.Contains(message, "GitHub 官方 · Raw：代理 TLS 握手提前关闭（EOF）") || strings.Contains(message, "socks5://") {
+			t.Fatalf("missing Raw failure or redundant proxy advice: %s", message)
+		}
 	}
 }
 
