@@ -79,6 +79,10 @@ jobs:
         run: |
           go vet ./...
           go test -v -timeout 2m ./...
+      - name: Check concurrent MOD requests for data races
+        env:
+          CGO_ENABLED: '1'
+        run: go test -race -timeout 1m -run '^(TestCheckMods|TestManualModCheckLeavesManagerAlone)' ./internal/app
       - name: Build and verify extracted application
         env:
           REGISTRY_URL: ${{ vars.REGISTRY_URL }}

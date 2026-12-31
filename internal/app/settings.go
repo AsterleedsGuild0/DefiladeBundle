@@ -131,10 +131,12 @@ func (a *desktop) transferData(importing bool) {
 				}
 			}
 			a.items = builtinItems()
+			a.customSources = nil
+			a.catalog = nil
 			a.sourceInfo = map[string]string{}
 			a.invalidate()
 			a.inspect()
-		}, "导入完成，请检查更新以刷新数据源", nil
+		}, "导入完成，请到数据源页面刷新数据源", nil
 	})
 }
 
@@ -148,7 +150,11 @@ func (a *desktop) settingsPage() {
 			ui.Select(theme, []string{widgets.Follow, "浅色", "深色"})
 		})
 		widgets.Row(func() {
-			ui.Checkbox(check, "启动时检查管理器、DFL 和 MOD 更新")
+			label := "启动时检查管理器、DFL 和 MOD 更新"
+			if !stableManager(version) {
+				label = "启动时检查 DFL 和 MOD 更新"
+			}
+			ui.Checkbox(check, label)
 			ui.Spacer()
 			a.button("保存偏好", func() {
 				c := a.cfg
@@ -160,6 +166,7 @@ func (a *desktop) settingsPage() {
 				}
 			})
 		})
+		ui.Text("开启后，每 30 分钟刷新一次已启用的社区目录。").Style(widgets.Muted)
 	})
 	ui.Column().Style(widgets.Card).Children(func() {
 		widgets.Row(func() {
@@ -198,13 +205,23 @@ func (a *desktop) settingsPage() {
 		widgets.Row(func() {
 			ui.Image(widgets.Logo).Style(s.Width(46), s.Height(46))
 			ui.Text("Defilade MOD Manager").Style(widgets.Strong)
-			ui.Text(version).Style(widgets.Muted)
-			ui.Spacer()
+			ui.Text(version).Style(widgets.Muted, s.MinWidth(0), s.Grow(1), s.SingleLine(true)).Tooltip(version)
+			a.button("检查新版", a.checkManager)
 			a.button("项目主页", func() { mygo.Shell.OpenExternal("https://github.com/" + project) })
 		})
-		if a.update.managerUpdate() {
-			a.button("下载 "+a.update.Version, a.askUpdate)
-			ui.Text(a.update.Notes)
-		}
+		ui.Dynamic(func() {
+			a.revision.Get()
+			a.managerRevision.Get()
+			if !stableManager(version) {
+				hint := "当前为非正式构建，只能查看正式版版本号。"
+				if stableManager(a.update.Version) {
+					hint = "最新正式版：" + a.update.Version + "。当前构建不支持自动更新。"
+				}
+				ui.Text(hint).Style(widgets.Muted)
+			} else if a.update.managerUpdate() {
+				a.button("下载 "+a.update.Version, a.askUpdate)
+				ui.Text(a.update.Notes)
+			}
+		})
 	})
 }

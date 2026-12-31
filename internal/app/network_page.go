@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	platform "github.com/AsterleedsGuild0/DefiladeBundle/internal/game"
 	transport "github.com/AsterleedsGuild0/DefiladeBundle/internal/network"
 	"github.com/AsterleedsGuild0/DefiladeBundle/internal/storage"
@@ -10,6 +11,7 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"net/http"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -17,34 +19,96 @@ import (
 	"time"
 )
 
+type networkForm struct {
+	mode, proxy, user, password, timeout, strategy, token string
+}
+
+func (f networkForm) settings(c transport.Settings, anonymous bool) (transport.Settings, error) {
+	c.Token = ""
+	if !anonymous {
+		c.Token = strings.TrimSpace(f.token)
+		if issue := tokenIssue(c.Token); issue != "" {
+			return c, errors.New(issue)
+		}
+	}
+	seconds, err := strconv.Atoi(strings.TrimSpace(f.timeout))
+	if err != nil || seconds < 1 || seconds > 600 {
+		return c, errors.New("请求超时须为 1–600 秒的整数")
+	}
+	c.TimeoutSeconds = seconds
+	c.Mode, c.Proxy = f.mode, strings.TrimSpace(f.proxy)
+	c.User, c.Password, c.Strategy = f.user, f.password, f.strategy
+	return c, nil
+}
+
+func steamProxyHint(mode, addr string) string {
+	const mapping = "hosts 的 Steam++ 区段将部分 GitHub 域名指向本机。"
+	switch mode {
+	case transport.System:
+		return mapping + "系统代理可能绕过部分地址。若连接异常，请检查代理例外，或暂停 GitHub 加速后重试。"
+	case transport.Custom:
+		scheme, _, _ := strings.Cut(strings.TrimSpace(addr), "://")
+		switch strings.ToLower(scheme) {
+		case "socks5":
+			return mapping + "SOCKS5 在本机解析域名，可能把回环地址发给代理。若连接异常，可改用 SOCKS5H 或暂停 GitHub 加速。"
+		case "http", "https", "socks5h":
+			return mapping + "此模式由代理解析目标域名，通常无需调整。若代理也在本机且连接异常，可暂停 GitHub 加速后重试。"
+		}
+	}
+	return ""
+}
+
+func testConnection(ctx context.Context, n *network) (func(), string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, githubAPI, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	req.Header.Set("User-Agent", platform.Manager+"/"+version)
+	client := *n.client
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	r, err := n.send(ctx, &client, req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer r.Body.Close()
+	if !githubAPIChain(r.Request) {
+		return nil, "", errors.New("未收到 GitHub 官方 API 的响应，请检查网络或代理设置")
+	}
+	switch r.StatusCode {
+	case http.StatusOK:
+		return nil, "匿名连接成功 · api.github.com · " + r.Proto, nil
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
+		return nil, "GitHub API 可达；" + n.refused(r, false).Error(), nil
+	default:
+		return nil, "", n.refused(r, false)
+	}
+}
+
 func (a *desktop) networkPage() {
 	timeout := ui.NewSignal(strconv.Itoa(int(a.cfg.Timeout() / time.Second)))
 	mode, addr, user, password, strategy := ui.NewSignal(a.cfg.Mode), ui.NewSignal(a.cfg.Proxy), ui.NewSignal(a.cfg.User), ui.NewSignal(a.cfg.Password), ui.NewSignal(a.cfg.Strategy)
 	token := ui.NewSignal(a.cfg.Token)
-	type verification struct{ token, message string }
+	type verification struct {
+		form    networkForm
+		message string
+	}
 	result := ui.NewSignal(verification{})
-	draft := func() (transport.Settings, bool) {
-		c := a.cfg
-		c.Token = strings.TrimSpace(token.Peek())
-		if issue := tokenIssue(c.Token); issue != "" {
-			a.record("网络设置", "提示", issue)
+	proxyCheck := ui.NewSignal(0)
+	form := func() networkForm {
+		return networkForm{mode.Get(), addr.Get(), user.Get(), password.Get(), timeout.Get(), strategy.Get(), token.Get()}
+	}
+	draft := func(f networkForm, anonymous bool) (transport.Settings, bool) {
+		proxyCheck.Set(proxyCheck.Peek() + 1)
+		c, err := f.settings(a.cfg, anonymous)
+		if err != nil {
+			a.record("网络设置", "提示", err.Error())
 			return c, false
 		}
-		seconds, err := strconv.Atoi(strings.TrimSpace(timeout.Peek()))
-		if err != nil || seconds < 1 || seconds > 600 {
-			a.notify("请求超时须为 1–600 秒的整数")
-			return c, false
-		}
-		c.TimeoutSeconds = seconds
-		c.Mode = mode.Peek()
-		c.Proxy = strings.TrimSpace(addr.Peek())
-		c.User = user.Peek()
-		c.Password = password.Peek()
-		c.Strategy = strategy.Peek()
 		return c, true
 	}
 	verify := func() {
-		c, ok := draft()
+		f := form()
+		c, ok := draft(f, false)
 		if !ok {
 			return
 		}
@@ -59,7 +123,7 @@ func (a *desktop) networkPage() {
 			if err != nil {
 				msg = err.Error()
 			}
-			v := verification{c.Token, msg}
+			v := verification{f, msg}
 			if err == nil {
 				if quota := n.quotaText(); quota != "" {
 					v.message += " · " + quota
@@ -69,7 +133,7 @@ func (a *desktop) networkPage() {
 		})
 	}
 	save := func() bool {
-		c, ok := draft()
+		c, ok := draft(form(), false)
 		if !ok {
 			return false
 		}
@@ -114,31 +178,28 @@ func (a *desktop) networkPage() {
 			ui.Text("网络代理").Style(widgets.Strong)
 			ui.Spacer()
 			ui.Select(mode, []string{transport.Direct, transport.System, transport.Custom}).Style(s.Width(190))
+			a.button("测试连接", func() {
+				if c, ok := draft(form(), true); ok {
+					a.runWith(c, "测试连接", testConnection)
+				}
+			})
 		})
-		proxyCheck := ui.NewSignal(0)
 		ui.Dynamic(func() {
 			proxyCheck.Get()
-			if mode.Get() != transport.Direct && transport.SteamAcceleratesGitHub() {
-				ui.Text("检测到 Steam++ 正在加速 GitHub。请先暂停 Steam++ 加速，否则代理连接可能失败或下载超时。").Style(
-					s.Width(s.Fill), s.TextColor(widgets.Amber), s.Background(widgets.AmberTint), s.Padding(10, 12), s.Radius(7), s.FontSize(13))
+			m := mode.Get()
+			if m == transport.Direct || !transport.SteamAcceleratesGitHub() {
+				return
 			}
+			// Editing the address updates the advice without reopening hosts on every keystroke.
+			ui.Dynamic(func() {
+				if hint := steamProxyHint(m, addr.Get()); hint != "" {
+					ui.Text(hint).Style(s.Width(s.Fill), s.TextColor(widgets.Amber), s.Background(widgets.AmberTint), s.Padding(10, 12), s.Radius(7), s.FontSize(13))
+				}
+			})
 		})
 		ui.Show(func() bool { return mode.Get() == transport.Custom }, func() {
 			widgets.Row(func() {
 				ui.TextInput(addr).Placeholder("http://127.0.0.1:7890 或 socks5://127.0.0.1:1080").Style(s.Grow(1))
-				a.button("测试连接", func() {
-					proxyCheck.Set(proxyCheck.Peek() + 1)
-					c := a.cfg
-					c.Mode, c.Proxy, c.User, c.Password = transport.Custom, strings.TrimSpace(addr.Peek()), user.Peek(), password.Peek()
-					a.runWith(c, "测试代理", func(ctx context.Context, n *network) (func(), string, error) {
-						r, err := n.get(ctx, "https://api.github.com/", nil)
-						if err != nil {
-							return nil, "", err
-						}
-						r.Body.Close()
-						return nil, "代理连接成功 · api.github.com · " + r.Proto, nil
-					})
-				})
 			})
 			widgets.Row(func() {
 				ui.TextInput(user).Placeholder("用户名（可选）").Style(s.Grow(1))
@@ -181,13 +242,13 @@ func (a *desktop) networkPage() {
 				ui.Text("留空使用匿名额度（每个 IP 每小时 60 次）。仅支持细粒度令牌（Fine-grained PAT）。").Style(widgets.Muted)
 			default:
 				msg := "细粒度令牌（Fine-grained PAT）· 可先验证再保存"
-				if v := result.Get(); v.token == value {
+				if v := result.Get(); v.form == form() {
 					msg = "上次验证 · " + v.message
 				}
 				ui.Text(msg).Style(widgets.Muted)
 			}
 		})
-		ui.Text("公开仓库无需额外权限。验证不会保存设置；保存后令牌存入系统密钥库，只发给 api.github.com。").Style(widgets.Muted)
+		ui.Text("测试连接使用匿名请求。测试和验证均使用当前设置，不会保存。公开仓库无需额外权限；保存后令牌存入系统密钥库，只发给 api.github.com。").Style(widgets.Muted)
 		widgets.Row(func() {
 			ui.PrimaryButton("保存设置").Disabled(a.busy).OnClick(func() { save() })
 			a.button("保存并测速", func() {
@@ -210,7 +271,7 @@ func (a *desktop) networkPage() {
 		} else {
 			ui.Text("上次测速 · " + a.cfg.TimingsAt.Local().Format(time.DateTime)).Style(widgets.Strong)
 		}
-		ui.Text("「检查更新」不会刷新测速结果。下方记录仅反映测速时的情况，点击「保存并测速」可重新测试。").Style(widgets.Muted)
+		ui.Text("下方记录仅反映测速时的情况，不会随更新检查自动刷新。点击「保存并测速」可重新测试。").Style(widgets.Muted)
 		api := timings["api"]
 		widgets.Row(func() {
 			ui.Text("官方 API · " + api.Latency(true)).Style(widgets.Strong)

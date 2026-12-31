@@ -133,7 +133,7 @@ func (a *desktop) autoMigrate() {
 				return
 			}
 			if a.cfg.CheckUpdates {
-				a.refresh()
+				a.refreshStartup()
 			}
 		}, fmt.Sprintf("已接管 DFL 和 %d 个 MOD，已清理核实的旧版记录", max(0, len(next.Components)-1)), e
 	})

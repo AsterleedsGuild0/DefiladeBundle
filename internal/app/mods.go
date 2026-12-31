@@ -313,6 +313,9 @@ func (a *desktop) modCard(it item, status string) {
 			ui.PrimaryButton(label).Style(s.Width(76)).Disabled(func() bool { return a.busy.Get() || a.local.Root == "" || v == "" || it.Err != "" }).OnClick(func() { a.action(install, id) })
 		}
 		ui.Button("").Label(it.Mod.Name+" 更多操作").Style(widgets.Flat, s.Padding(6)).Disabled(a.busy).Children(func() { widgets.Icon("more") }).Menu(func(m *ui.Menu) {
+			if id != kinds.Trainer && c.Source != localSource && (it.Registry != nil || it.Mod.Provider == "github" || it.Mod.Provider == "https") {
+				m.Item("检查此 MOD 更新").OnClick(func() { a.checkMod(id) })
+			}
 			if id == "battle_reports" && installed {
 				m.Item("打开战报").OnClick(func() {
 					p, e := platform.Checked(a.local.Root, report)

@@ -22,6 +22,7 @@ type item struct {
 	Latest   candidate
 	Err      string
 	Origin   string
+	Conflict bool
 }
 
 const (

@@ -184,6 +184,8 @@ const fallbackUnavailable = "发布页和本地缓存均未提供可用版本"
 
 // Report each denied repository once, even across multiple release pages.
 func (n *network) notices() []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	var out []string
 	for _, repo := range slices.Sorted(maps.Keys(n.repoDenied)) {
 		out = append(out, n.repoDenied[repo]+"；仅此仓库改用匿名请求")
@@ -191,17 +193,18 @@ func (n *network) notices() []string {
 	if n.tokenNotice != "" {
 		out = append(out, n.tokenNotice+"；本轮改用匿名请求，可在「网络设置」更换或清除令牌")
 	}
-	for _, q := range []*quotaError{n.anonymousQuota, n.quota} {
+	for _, state := range []*quotaState{&n.anonymousQuota, &n.tokenQuota, &n.secondaryQuota} {
+		q := state.err
 		if q == nil {
 			continue
 		}
 		msg := q.Error()
 		switch {
-		case n.fallbackUsed && n.fallbackFailed:
+		case state.fallbackUsed && state.fallbackFailed:
 			msg += "，仅部分项目能从发布页或本地缓存取得可用版本"
-		case n.fallbackUsed:
+		case state.fallbackUsed:
 			msg += "，已改用发布页或本地缓存的版本信息"
-		case n.fallbackFailed:
+		case state.fallbackFailed:
 			msg += "，" + fallbackUnavailable
 		}
 		if n.cfg.Token == "" && !q.secondary {

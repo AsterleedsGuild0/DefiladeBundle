@@ -37,7 +37,7 @@ func (a *desktop) sources() {
 				}
 			}
 			a.invalidate()
-			a.refresh()
+			a.refreshSources()
 		}
 	}
 	authorize := func(next []transport.Endpoint, index int, old string) {
@@ -89,7 +89,7 @@ func (a *desktop) sources() {
 						}
 					}
 					a.invalidate()
-					a.refresh()
+					a.refreshSources()
 				}
 			})
 		}

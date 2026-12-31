@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -29,16 +30,17 @@ type network struct {
 	cfg       transport.Settings
 	client    *http.Client
 	progress  func(string, float64)
-	blocked   map[string]bool
-	usage     apiQuotas
 
+	// Protect per-job observations, never I/O or callbacks.
+	mu             sync.Mutex
+	blocked        map[string]bool
+	usage          apiQuotas
 	tokenNotice    string
 	repoDenied     map[string]string
-	quota          *quotaError
-	anonymousQuota *quotaError
+	tokenQuota     quotaState
+	anonymousQuota quotaState
+	secondaryQuota quotaState
 	probeDetail    string
-
-	fallbackUsed, fallbackFailed bool
 }
 
 func connect(c transport.Settings, progress func(string, float64)) (*network, error) {
@@ -99,6 +101,8 @@ func (n *network) routes(raw, kind string) []transport.Endpoint {
 		return []transport.Endpoint{origin}
 	}
 	list := []transport.Endpoint{origin}
+	n.mu.Lock()
+	defer n.mu.Unlock()
 	for _, m := range n.cfg.Mirrors {
 		if n.blocked[m.Address] || kind == "raw" && !m.Raw || kind == "release" && !m.Release {
 			continue
@@ -130,14 +134,8 @@ func (n *network) request(ctx context.Context, client *http.Client, addr string,
 	if !transport.SecureURL(addr) {
 		return nil, errors.New("只允许无凭据的 HTTPS 地址")
 	}
-	api := strings.HasPrefix(addr, githubAPI)
-	if api {
-		if n.quota != nil && (n.quota.secondary || n.quota.token == (headers.Get("Authorization") != "")) {
-			return nil, n.quota
-		}
-		if n.anonymousQuota != nil && headers.Get("Authorization") == "" {
-			return nil, n.anonymousQuota
-		}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	req, e := http.NewRequestWithContext(ctx, http.MethodGet, addr, nil)
 	if e != nil {
@@ -147,6 +145,14 @@ func (n *network) request(ctx context.Context, client *http.Client, addr string,
 		req.Header[k] = v
 	}
 	req.Header.Set("User-Agent", platform.Manager+"/"+version)
+	api := strings.HasPrefix(addr, githubAPI)
+	var repo string
+	if api {
+		repo = strings.ToLower(githubRepo(req.URL.EscapedPath()))
+		if q := n.apiLimit(req, repo); q != nil {
+			return nil, q
+		}
+	}
 	r, e := n.send(ctx, client, req)
 	if e != nil {
 		return nil, e
@@ -159,15 +165,7 @@ func (n *network) request(ctx context.Context, client *http.Client, addr string,
 		if api && githubAPIChain(r.Request) {
 			token := r.Request.Header.Get("Authorization") != ""
 			e = n.refused(r, token)
-			var q *quotaError
-			if !errors.As(e, &q) {
-				n.probeDetail = e.Error()
-			} else if !token && !q.secondary && n.cfg.Token != "" && tokenIssue(n.cfg.Token) == "" {
-				// A repository's anonymous fallback does not spend the token's quota.
-				n.anonymousQuota = q
-			} else {
-				n.quota = q
-			}
+			n.recordRefusal(repo, e)
 			return nil, e
 		}
 		return nil, fmt.Errorf("%s HTTP %d", req.URL.Hostname(), r.StatusCode)
@@ -238,32 +236,33 @@ func cacheFile(addr string) string {
 	return filepath.Join(platform.DataDir, "cache", storage.Digest([]byte(addr))+".json")
 }
 func (n *network) metadata(ctx context.Context, addr string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if shared, ok := ctx.Value(sharedRepoKey{}).(*sharedRepo); ok {
+		return shared.metadata(ctx, n, addr)
+	}
+	return n.fetchMetadata(ctx, addr)
+}
+
+func (n *network) fetchMetadata(ctx context.Context, addr string) ([]byte, error) {
 	path := cacheFile(addr)
 	var prev cached
 	h := http.Header{}
 	if storage.LoadJSON(path, &prev) == nil && prev.ETag != "" {
 		h.Set("If-None-Match", prev.ETag)
 	}
-	var repo string
-	if strings.HasPrefix(addr, githubAPI) && n.cfg.Token != "" && n.tokenNotice == "" {
-		path, _, _ := strings.Cut(addr[len(githubAPI)-1:], "?")
-		repo = strings.ToLower(githubRepo(path))
-		if n.repoDenied[repo] == "" {
-			h.Set("Authorization", "Bearer "+n.cfg.Token)
-		}
+	if strings.HasPrefix(addr, githubAPI) && n.cfg.Token != "" {
+		h.Set("Authorization", "Bearer "+n.cfg.Token)
 	}
 	r, e := n.get(ctx, addr, h)
-	if h.Get("Authorization") != "" && (errors.Is(e, authFailed) || repo != "" && errors.Is(e, accessDenied)) {
+	retryAnonymous := errors.Is(e, authFailed)
+	if errors.Is(e, accessDenied) {
+		path, _, _ := strings.Cut(addr[len(githubAPI)-1:], "?")
+		retryAnonymous = githubRepo(path) != ""
+	}
+	if retryAnonymous {
 		reason := e.Error()
-		if errors.Is(e, authFailed) {
-			n.tokenNotice = reason
-		} else {
-			if n.repoDenied == nil {
-				n.repoDenied = make(map[string]string)
-			}
-			n.repoDenied[repo] = reason
-		}
-		n.probeDetail = ""
 		h.Del("Authorization")
 		r, e = n.get(ctx, addr, h)
 		if e != nil {
@@ -319,7 +318,9 @@ func (n *network) download(ctx context.Context, a candidate, kind string) (strin
 				return "", ctx.Err()
 			}
 			if errors.Is(e, badHash) {
+				n.mu.Lock()
 				n.blocked[m.Address] = true
+				n.mu.Unlock()
 			}
 			errs = append(errs, e)
 		}
@@ -532,7 +533,9 @@ func (n *network) probe(ctx context.Context, m transport.Endpoint, a candidate, 
 	return result
 }
 func (n *network) measure(ctx context.Context, all bool) map[string]transport.Measurement {
+	n.mu.Lock()
 	n.probeDetail = ""
+	n.mu.Unlock()
 	d, _ := parseLoader(resources.Baseline)
 	raw := candidate{URL: "https://raw.githubusercontent.com/" + loaderRepo + "/" + d.Commit + "/packages/core/files/dfl/RELEASE", Hash: d.Files["dfl/RELEASE"]}
 	start := time.Now()

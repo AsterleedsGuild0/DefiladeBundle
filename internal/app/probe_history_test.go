@@ -22,7 +22,7 @@ func TestProbeLegacyHistory(t *testing.T) {
 	a.probeQuota = "HTTP 429：GitHub API 触发次级限流，请在 12:34 后重试 · 匿名，12:34:50 重置，30 秒后重试\nGitHub API（令牌）剩余 4/5000，12:34 重置\nGitHub API（匿名）剩余 0/60，12:34 重置"
 	tt := ui.NewTester(a.view, 940, 640)
 	defer tt.Close()
-	for _, text := range []string{"历史测速 · 时间未知", "「检查更新」不会刷新测速结果", "测速时 · 官方 API：GitHub API 限额已用完", "测速时 · HTTP 429：GitHub API 触发次级限流", "测速时 · GitHub API（令牌）剩余 4/5000", "测速时 · GitHub API（匿名）剩余 0/60"} {
+	for _, text := range []string{"历史测速 · 时间未知", "不会随更新检查自动刷新", "测速时 · 官方 API：GitHub API 限额已用完", "测速时 · HTTP 429：GitHub API 触发次级限流", "测速时 · GitHub API（令牌）剩余 4/5000", "测速时 · GitHub API（匿名）剩余 0/60"} {
 		if !tt.HasText(text) {
 			t.Fatalf("missing historical context: %s", text)
 		}

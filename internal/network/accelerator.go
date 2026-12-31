@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-// Steam++ keeps its backup in a separate block even after acceleration stops.
+// SteamAcceleratesGitHub reports a hosts mapping, not whether Steam++ is running.
 func SteamAcceleratesGitHub() bool {
 	path := "/etc/hosts"
 	if runtime.GOOS == "windows" {
@@ -33,12 +33,15 @@ func steamGitHubMapping(r io.Reader) bool {
 	active := false
 	for s.Scan() {
 		line := strings.TrimSpace(strings.TrimPrefix(s.Text(), "\ufeff"))
-		switch line {
-		case "# Steam++ Start":
-			active = true
+		if comment, ok := strings.CutPrefix(line, "#"); ok {
+			// Backups can contain intact loopback mappings after acceleration stops.
+			switch strings.TrimSpace(comment) {
+			case "Steam++ Start":
+				active = true
+			case "Steam++ End", "Steam++ Backup Start", "Steam++ Backup End":
+				active = false
+			}
 			continue
-		case "# Steam++ End", "# Steam++ Backup Start":
-			active = false
 		}
 		if !active {
 			continue
@@ -51,7 +54,7 @@ func steamGitHubMapping(r io.Reader) bool {
 		for _, host := range fields[1:] {
 			switch strings.ToLower(strings.TrimSuffix(host, ".")) {
 			case "github.com", "api.github.com", "raw.githubusercontent.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com":
-				if addr, err := netip.ParseAddr(fields[0]); err == nil && addr.IsLoopback() {
+				if addr, err := netip.ParseAddr(fields[0]); err == nil && addr.Zone() == "" && addr.IsLoopback() {
 					return true
 				}
 			}

@@ -46,6 +46,8 @@ type desktop struct {
 	health                            *ui.Signal[backupInfo]
 	activity                          *ui.Signal[[]event]
 	sourceInfo                        map[string]string
+	customSources                     map[string]sourceResult
+	managerRevision                   *ui.Signal[int]
 	probeQuota                        string
 	catalog                           *directory
 	cacheSize                         *ui.Signal[string]
@@ -66,6 +68,7 @@ func newDesktop(c transport.Settings) *desktop {
 	a.health = ui.NewSignalFunc(backupInfo{Title: "尚未选择游戏"}, nil)
 	a.activity = ui.NewSignalFunc([]event(nil), nil)
 	a.sourceInfo = map[string]string{}
+	a.managerRevision = ui.NewSignal(0)
 	a.cacheSize = ui.NewSignal("计算中")
 	a.preview = ui.NewSignal[*confirmation](nil)
 	a.confirmUpdate = ui.NewSignal(false)
@@ -212,127 +215,9 @@ func (a *desktop) scan(start bool) {
 				a.notify("找到多个安装，请选择游戏目录")
 			}
 			if start && !a.busy.Peek() && !pendingGame(a.local) && a.cfg.CheckUpdates {
-				a.refresh()
+				a.refreshStartup()
 			}
 		}, "", nil
-	})
-}
-func (a *desktop) refresh() {
-	if !a.busy.Peek() {
-		a.discoverMods()
-	}
-	installedDFL := a.local.Revision
-	a.run("正在检查更新", func(ctx context.Context, n *network) (func(), string, error) {
-		rows := builtinItems()
-		info := map[string]string{}
-		origins := map[string]string{}
-		var issues []string
-		catalog, err := n.registry(ctx, true)
-		if err != nil {
-			issues = append(issues, community+"："+err.Error())
-			info[registrySource] = err.Error()
-		}
-		if catalog != nil && !n.cfg.RegistryDisabled {
-			entries, _ := catalog.rows()
-			info[registrySource] = fmt.Sprintf("r%d · %d 个 MOD", catalog.Revision, len(entries))
-			if err != nil {
-				info[registrySource] += " · 离线缓存，仅供浏览"
-			}
-			for id, it := range entries {
-				if err != nil {
-					it.Err = "社区缓存仅供浏览：" + err.Error()
-				}
-				rows[id] = it
-			}
-		}
-		canonical := map[string]string{}
-		for id := range rows {
-			canonical[strings.ToLower(id)] = id
-		}
-		for _, address := range n.cfg.Sources {
-			if !address.Trusted() {
-				continue
-			}
-			s, e := n.source(ctx, address.Address)
-			if e != nil {
-				issues = append(issues, e.Error())
-				info[address.Address] = "连接失败：" + e.Error()
-				continue
-			}
-			if address.Name != "" {
-				s.Name = address.Name
-			}
-			info[address.Address] = s.summary() + "  ·  已连接"
-			for _, m := range s.Mods {
-				if id, exists := canonical[strings.ToLower(m.ID)]; exists {
-					old := rows[id]
-					old.Err = "来源冲突：" + old.Origin + " / " + s.Name
-					for _, k := range []string{origins[id], address.Address} {
-						if k == "" {
-							k = registrySource
-						}
-						info[k] += " · 冲突 " + m.ID + "（" + old.Origin + " / " + s.Name + "）"
-					}
-					rows[id] = old
-					continue
-				}
-				canonical[strings.ToLower(m.ID)] = m.ID
-				origins[m.ID] = address.Address
-				rows[m.ID] = item{Mod: m, Origin: s.Name}
-			}
-		}
-		d, e := n.loader(ctx)
-		if e != nil {
-			issues = append(issues, e.Error())
-		}
-		// notices reports the quota once for all repositories.
-		report := func(name string, e error) {
-			if quota := (*quotaError)(nil); !errors.As(e, &quota) {
-				issues = append(issues, name+"："+e.Error())
-			}
-		}
-		var update candidate
-		if stableManager(version) {
-			update, e = n.latest(ctx, managerMod)
-			if e != nil {
-				report("管理器", e)
-				update = candidate{}
-			}
-		}
-		for id, it := range rows {
-			if ctx.Err() != nil {
-				return nil, "", ctx.Err()
-			}
-			if it.Err != "" || it.Registry != nil || it.Mod.Provider == "manual" {
-				continue
-			}
-			n.progress("检查 "+it.Mod.Name, -1)
-			it.Latest, e = n.latest(ctx, it.Mod)
-			if e != nil {
-				it.Err = e.Error()
-				report(it.Mod.Name, e)
-			}
-			rows[id] = it
-		}
-		issues = append(n.notices(), issues...)
-		msg := "检查完成 · " + time.Now().Format("15:04")
-		if len(issues) > 0 {
-			msg += " · " + strings.Join(issues, "；")
-		}
-		if d.hasUpdate(installedDFL) {
-			msg = fmt.Sprintf("DFL 可更新至 r%d · %s", d.Revision, msg)
-		}
-		if update.managerUpdate() {
-			msg = "管理器可更新至 " + update.Version + " · " + msg
-		}
-		return func() {
-			a.items = rows
-			a.catalog = catalog
-			a.dfl = d
-			a.update = update
-			a.sourceInfo = info
-			a.invalidate()
-		}, msg, nil
 	})
 }
 func (a *desktop) action(action string, ids ...string) {

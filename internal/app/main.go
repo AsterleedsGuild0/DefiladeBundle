@@ -29,11 +29,22 @@ func (a *desktop) view() {
 					return a.page.Get()
 				}).Style(s.FontSize(24), s.FontWeight(s.Bold))
 				ui.Spacer()
-				ui.Show(func() bool { return a.page.Get() == widgets.Pages[0] && a.preview.Get() == nil }, func() {
-					a.button("导入 ZIP", func() { a.action(localImport) })
-					a.button("导入目录", func() { a.action(localImport, "目录") })
+				ui.Dynamic(func() {
+					if a.preview.Get() != nil {
+						return
+					}
+					page := a.page.Get()
+					if page == widgets.Pages[0] {
+						a.button("导入 ZIP", func() { a.action(localImport) })
+						a.button("导入目录", func() { a.action(localImport, "目录") })
+					}
+					switch page {
+					case widgets.Pages[0], widgets.Pages[1]:
+						ui.Button("").Label("检查更新").Disabled(a.busy).Style(widgets.Flat).OnClick(a.refresh).Children(func() { widgets.Icon("refresh"); ui.Text("检查更新") })
+					case widgets.Pages[3]:
+						a.button("刷新数据源", a.refreshSources)
+					}
 				})
-				ui.Button("").Label("检查更新").Disabled(a.busy).Style(widgets.Flat).OnClick(a.refresh).Children(func() { widgets.Icon("refresh"); ui.Text("检查更新") })
 			})
 			ui.Dynamic(func() {
 				if request := a.preview.Get(); request != nil {
@@ -124,11 +135,17 @@ func (a *desktop) sidebar() {
 		}
 		ui.Dynamic(func() {
 			a.revision.Get()
-			if a.update.managerUpdate() {
+			a.managerRevision.Get()
+			if a.preview.Get() == nil && a.update.managerUpdate() {
 				ui.PrimaryButton("更新至 " + a.update.Version).Disabled(a.busy).OnClick(a.askUpdate)
 			}
+			widgets.Row(func() {
+				ui.Text(version).Style(widgets.Muted, s.FontSize(11), s.MinWidth(0), s.Grow(1), s.SingleLine(true)).Tooltip(version)
+				if a.preview.Get() == nil {
+					ui.Button("检查新版").Style(widgets.Flat, s.NoShrink(true), s.Padding(6)).Disabled(a.busy).OnClick(a.checkManager)
+				}
+			})
 		})
-		ui.Text(version).Style(widgets.Muted, s.FontSize(11), s.Padding(0, 11))
 	})
 }
 func (a *desktop) directory() {
@@ -243,8 +260,8 @@ func Run(v, registry, packages, trustRoot string) {
 				go func() {
 					for range time.Tick(30 * time.Minute) {
 						a.host.Post(func() {
-							if !a.busy.Peek() && !a.confirmUpdate.Peek() && a.cfg.CheckUpdates && !a.cfg.RegistryDisabled && !pendingGame(a.local) {
-								a.refresh()
+							if !a.busy.Peek() && a.preview.Peek() == nil && !a.confirmUpdate.Peek() && a.cfg.CheckUpdates && !a.cfg.RegistryDisabled && !pendingGame(a.local) {
+								a.refreshCommunity()
 							}
 						})
 					}

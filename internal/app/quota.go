@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -15,6 +16,74 @@ type apiUsage struct {
 
 type apiQuotas struct {
 	token, anonymous apiUsage
+}
+
+type quotaState struct {
+	err                          *quotaError
+	fallbackUsed, fallbackFailed bool
+}
+
+// Decide authentication and quota together. A late primary-limit response
+// cannot undo a secondary limit, which applies to both credentials.
+func (n *network) apiLimit(req *http.Request, repo string) *quotaError {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.secondaryQuota.err != nil {
+		return n.secondaryQuota.err
+	}
+	if n.tokenNotice != "" || n.repoDenied[repo] != "" {
+		req.Header.Del("Authorization")
+	}
+	if req.Header.Get("Authorization") != "" {
+		return n.tokenQuota.err
+	}
+	return n.anonymousQuota.err
+}
+
+func (n *network) quotaFor(q *quotaError) *quotaState {
+	if q.secondary {
+		return &n.secondaryQuota
+	}
+	if q.token {
+		return &n.tokenQuota
+	}
+	return &n.anonymousQuota
+}
+
+func (n *network) recordRefusal(repo string, err error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	var q *quotaError
+	switch {
+	case errors.As(err, &q):
+		state := n.quotaFor(q)
+		// Concurrent failures report one deterministic example per limit.
+		if state.err == nil || q.detail < state.err.detail {
+			state.err = q
+		}
+	case errors.Is(err, authFailed):
+		if reason := err.Error(); n.tokenNotice == "" || reason < n.tokenNotice {
+			n.tokenNotice = reason
+		}
+	case repo != "" && errors.Is(err, accessDenied):
+		if n.repoDenied == nil {
+			n.repoDenied = make(map[string]string)
+		}
+		n.repoDenied[repo] = err.Error()
+	default:
+		n.probeDetail = err.Error()
+	}
+}
+
+func (n *network) recordFallback(q *quotaError, success bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	state := n.quotaFor(q)
+	if success {
+		state.fallbackUsed = true
+	} else {
+		state.fallbackFailed = true
+	}
 }
 
 func (u apiUsage) current() bool {
@@ -76,13 +145,23 @@ func (n *network) observeQuota(r *http.Response) {
 	}
 	// Use the request that produced the response, not the token left after a retry.
 	auth := r.Request.Header.Values("Authorization")
+	usage := &n.usage.anonymous
 	switch len(auth) {
 	case 0:
-		n.usage.anonymous = u
 	case 1:
-		if token, ok := strings.CutPrefix(auth[0], "Bearer "); ok && token != "" && tokenIssue(token) == "" {
-			n.usage.token = u
+		token, ok := strings.CutPrefix(auth[0], "Bearer ")
+		if !ok || token == "" || tokenIssue(token) != "" {
+			return
 		}
+		usage = &n.usage.token
+	default:
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	// Responses from the same window can arrive out of order.
+	if u.reset.After(usage.reset) || u.reset.Equal(usage.reset) && u.remaining < usage.remaining {
+		*usage = u
 	}
 }
 
@@ -94,8 +173,11 @@ func (u apiUsage) text(mode string) string {
 }
 
 func (n *network) quotaText() string {
-	token := n.usage.token.text("令牌")
-	anonymous := n.usage.anonymous.text("匿名")
+	n.mu.Lock()
+	usage := n.usage
+	n.mu.Unlock()
+	token := usage.token.text("令牌")
+	anonymous := usage.anonymous.text("匿名")
 	if token == "" {
 		return anonymous
 	}

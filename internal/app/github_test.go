@@ -164,12 +164,13 @@ func TestSecondaryLimit(t *testing.T) {
 		})
 		_, e := n.latest(t.Context(), demo("o/r"))
 		notice := strings.Join(n.notices(), "")
-		if calls != 1 || n.quota == nil || !errors.Is(e, n.quota) || strings.Contains(notice, "匿名") || strings.Contains(notice, "private-value") ||
-			!strings.Contains(notice, fmt.Sprintf("HTTP %d", tc.status)) || !strings.Contains(notice, tc.reason) || probeReason(probeError(e)) != n.quota.summary() {
+		var q *quotaError
+		if calls != 1 || !errors.As(e, &q) || strings.Contains(notice, "匿名") || strings.Contains(notice, "private-value") ||
+			!strings.Contains(notice, fmt.Sprintf("HTTP %d", tc.status)) || !strings.Contains(notice, tc.reason) || probeReason(probeError(e)) != q.summary() {
 			t.Fatal(tc, calls, e, notice)
 		}
-		if tc.header.Get("Retry-After") == "60" && (n.quota.Reset.IsZero() || time.Until(n.quota.Reset) > time.Minute) {
-			t.Fatal(n.quota)
+		if tc.header.Get("Retry-After") == "60" && (q.Reset.IsZero() || time.Until(q.Reset) > time.Minute) {
+			t.Fatal(q)
 		}
 	}
 }

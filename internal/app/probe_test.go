@@ -177,7 +177,7 @@ func TestMeasureQuotaFallbackSample(t *testing.T) {
 		return 404, nil, ""
 	})
 	got := n.measure(t.Context(), false)
-	if n.quota == nil || probeReason(got["api"].Err) != n.quota.summary() || got["api"].MS != 0 {
+	if n.anonymousQuota.err == nil || probeReason(got["api"].Err) != n.anonymousQuota.err.summary() || got["api"].MS != 0 {
 		t.Fatalf("lost API limit or recovery time: %+v", got)
 	}
 	if !strings.Contains(strings.Join(n.notices(), ""), "已改用发布页或本地缓存") {

@@ -352,19 +352,15 @@ func (n *network) prepareRelease(ctx context.Context, m mod, best candidate, api
 	}
 	var quota *quotaError
 	if !errors.As(apiErr, &quota) {
-		return best, apiErr
+		return candidate{}, apiErr
 	}
 	best = n.withoutAPI(ctx, m)
 	if best.URL == "" {
-		n.fallbackFailed = true
-		return best, apiErr
+		n.recordFallback(quota, false)
+		return candidate{}, apiErr
 	}
 	c, err := n.checkRelease(ctx, best)
-	if err != nil {
-		n.fallbackFailed = true
-	} else {
-		n.fallbackUsed = true
-	}
+	n.recordFallback(quota, err == nil)
 	return c, err
 }
 
