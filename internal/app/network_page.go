@@ -80,10 +80,19 @@ func (a *desktop) networkPage() {
 			ui.Spacer()
 			ui.Select(mode, []string{transport.Direct, transport.System, transport.Custom}).Style(s.Width(190))
 		})
+		proxyCheck := ui.NewSignal(0)
+		ui.Dynamic(func() {
+			proxyCheck.Get()
+			if mode.Get() != transport.Direct && transport.SteamAcceleratesGitHub() {
+				ui.Text("检测到 Steam++ 正在加速 GitHub。请先暂停 Steam++ 加速，否则代理连接可能失败或下载超时。").Style(
+					s.Width(s.Fill), s.TextColor(widgets.Amber), s.Background(widgets.AmberTint), s.Padding(10, 12), s.Radius(7), s.FontSize(13))
+			}
+		})
 		ui.Show(func() bool { return mode.Get() == transport.Custom }, func() {
 			widgets.Row(func() {
 				ui.TextInput(addr).Placeholder("http://127.0.0.1:7890 或 socks5://127.0.0.1:1080").Style(s.Grow(1))
 				a.button("测试连接", func() {
+					proxyCheck.Set(proxyCheck.Peek() + 1)
 					c := a.cfg
 					c.Mode, c.Proxy, c.User, c.Password = transport.Custom, strings.TrimSpace(addr.Peek()), user.Peek(), password.Peek()
 					a.runWith(c, "测试代理", func(ctx context.Context, n *network) (func(), string, error) {
