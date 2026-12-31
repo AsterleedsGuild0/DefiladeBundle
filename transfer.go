@@ -18,11 +18,21 @@ type portableData struct {
 	Games    []state
 }
 
+func portableSources(list []endpoint) []endpoint {
+	out := append([]endpoint(nil), list...)
+	for i := range out {
+		out[i].Consent = ""
+		out[i].Disabled = true
+	}
+	return out
+}
+
 func exportData(ctx context.Context, dst string, c settings) error {
 	if !strings.EqualFold(filepath.Ext(dst), ".zip") {
 		return errors.New("请保存为 ZIP 文件")
 	}
 	c.Timings = nil
+	c.Sources = portableSources(c.Sources)
 	pack := portableData{Format: 1, Settings: c}
 	base, e := checked(dataDir, "games")
 	if e != nil {
@@ -149,6 +159,7 @@ func importData(ctx context.Context, path string, existing settings, locate func
 		return existing, errors.New("不支持的管理器备份")
 	}
 	c := pack.Settings
+	c.Sources = portableSources(c.Sources)
 	normalize(&c)
 	c.Token = existing.Token
 	if c.secretKey() == existing.secretKey() {

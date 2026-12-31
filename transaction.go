@@ -41,12 +41,14 @@ type journal struct {
 	Retire     map[string]string `json:",omitempty"`
 }
 type plan struct {
-	old, next state
-	changes   map[string]change
-	payload   map[string][]byte
-	originals map[string][]byte
-	retire    map[string]string
-	kept      []string
+	catalogRevision int64
+	notices         []string
+	old, next       state
+	changes         map[string]change
+	payload         map[string][]byte
+	originals       map[string][]byte
+	retire          map[string]string
+	kept            []string
 }
 
 func empty(root string) state {
@@ -125,6 +127,9 @@ func readStateAt(root, dir string) (state, error) {
 		return state{}, errors.New("SE 原件状态无效")
 	}
 	for id, meta := range s.Details {
+		if r := meta.Registry; r != nil && (s.Components[id].Source != registrySource || r.RegistryID != registryID || !modKey.MatchString(r.ModID) || !releaseKey.MatchString(r.ReleaseID) || r.Sequence < 1 || r.ArtifactID != "main" || !validHash(r.SHA256) || r.SHA256 != meta.PackageHash) {
+			return state{}, invalidCatalog
+		}
 		if (meta.Directory != "" || meta.UserData) && (!isSE(id) || id == seCore || !validModDir(meta.Directory) || s.Components[id].Version == "") {
 			return state{}, errors.New("SE 模组位置无效")
 		}
@@ -178,7 +183,7 @@ func (p *plan) preview() string {
 	for _, q := range p.kept {
 		lines = append(lines, "保留  "+q)
 	}
-	return p.next.Root + "\n" + strings.Join(lines, "\n")
+	return p.next.Root + "\n" + strings.Join(append(p.notices, lines...), "\n")
 }
 func blob(dir, h string) (string, error) {
 	if !validHash(h) {

@@ -40,6 +40,7 @@ type desktop struct {
 	health                            *ui.Signal[backupInfo]
 	activity                          *ui.Signal[[]event]
 	sourceInfo                        map[string]string
+	catalog                           *directory
 	cacheSize                         *ui.Signal[string]
 	progress                          *ui.Signal[float64]
 	revision                          *ui.Signal[int]
@@ -220,8 +221,30 @@ func (a *desktop) refresh() {
 		for _, m := range official {
 			rows[m.ID] = item{Mod: m, Origin: "内置"}
 		}
+		catalog, err := n.registry(ctx, true)
+		if err != nil {
+			issues = append(issues, community+"："+err.Error())
+			info[registrySource] = err.Error()
+		}
+		if catalog != nil && !n.cfg.RegistryDisabled {
+			entries, _ := catalog.rows()
+			info[registrySource] = fmt.Sprintf("r%d · %d 个 MOD", catalog.Revision, len(entries))
+			if err != nil {
+				info[registrySource] += " · 离线缓存，仅供浏览"
+			}
+			for id, it := range entries {
+				if err != nil {
+					it.Err = "社区缓存仅供浏览：" + err.Error()
+				}
+				rows[id] = it
+			}
+		}
+		canonical := map[string]string{}
+		for id := range rows {
+			canonical[strings.ToLower(id)] = id
+		}
 		for _, address := range n.cfg.Sources {
-			if address.Disabled {
+			if !address.trusted() {
 				continue
 			}
 			s, e := n.source(ctx, address.Address)
@@ -235,14 +258,19 @@ func (a *desktop) refresh() {
 			}
 			info[address.Address] = s.summary() + "  ·  已连接"
 			for _, m := range s.Mods {
-				if old, exists := rows[m.ID]; exists {
+				if id, exists := canonical[strings.ToLower(m.ID)]; exists {
+					old := rows[id]
 					old.Err = "来源冲突：" + old.Origin + " / " + s.Name
-					for _, k := range []string{origins[m.ID], address.Address} {
+					for _, k := range []string{origins[id], address.Address} {
+						if k == "" {
+							k = registrySource
+						}
 						info[k] += " · 冲突 " + m.ID + "（" + old.Origin + " / " + s.Name + "）"
 					}
-					rows[m.ID] = old
+					rows[id] = old
 					continue
 				}
+				canonical[strings.ToLower(m.ID)] = m.ID
 				origins[m.ID] = address.Address
 				rows[m.ID] = item{Mod: m, Origin: s.Name}
 			}
@@ -266,7 +294,7 @@ func (a *desktop) refresh() {
 			if ctx.Err() != nil {
 				return nil, "", ctx.Err()
 			}
-			if it.Err != "" {
+			if it.Err != "" || it.Registry != nil {
 				continue
 			}
 			n.progress("检查 "+it.Mod.Name, -1)
@@ -288,7 +316,14 @@ func (a *desktop) refresh() {
 		if newer(update.Version, version) {
 			msg = "管理器可更新至 " + update.Version + " · " + msg
 		}
-		return func() { a.items = rows; a.dfl = d; a.update = update; a.sourceInfo = info; a.invalidate() }, msg, nil
+		return func() {
+			a.items = rows
+			a.catalog = catalog
+			a.dfl = d
+			a.update = update
+			a.sourceInfo = info
+			a.invalidate()
+		}, msg, nil
 	})
 }
 func (a *desktop) action(action string, ids ...string) {
@@ -336,6 +371,9 @@ func (a *desktop) action(action string, ids ...string) {
 		if action == restore || action == removeMods {
 			action = uninstall
 		}
+		n.associate = func(it item) bool {
+			return a.confirm("关联社区更新？", it.Mod.Name+" 与社区发布的安装包完全一致。确认后由社区源提供更新；取消则仅本地安装。")
+		}
 		p, e := n.build(ctx, s, action, ids, rows, d, action == clean)
 		if e != nil {
 			return nil, "", e
@@ -358,6 +396,11 @@ func (a *desktop) action(action string, ids ...string) {
 			return nil, "", ctx.Err()
 		case <-request.accept:
 			a.host.Post(func() { a.preview.Set(nil) })
+		}
+		if p.catalogRevision != 0 {
+			if e = n.checkRevision(ctx, p.catalogRevision); e != nil {
+				return nil, "", e
+			}
 		}
 		if e = p.commit(ctx, n.progress); e != nil {
 			return reload, "", e

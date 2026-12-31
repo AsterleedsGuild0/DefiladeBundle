@@ -234,7 +234,7 @@ func (a *desktop) mods() {
 			status[id] = "已安装"
 		} else if c, ok := a.local.Components[id]; ok {
 			status[id] = "已安装"
-			if newer(rows[id].Latest.Version, c.Version) {
+			if rows[id].upgrade(c, a.local.Details[id]) {
 				status[id] = "可更新"
 			}
 		} else {
@@ -364,7 +364,11 @@ func (a *desktop) modCard(it item, status string) {
 	if installed {
 		v = c.Version
 		if status == "可更新" {
-			v += " → " + it.Latest.Version
+			if v == it.Latest.Version {
+				v += " · 修订更新"
+			} else {
+				v += " → " + it.Latest.Version
+			}
 		}
 	}
 	if it.Err != "" {
@@ -375,6 +379,18 @@ func (a *desktop) modCard(it item, status string) {
 	}
 	if installed && c.Source == adoptedSource && desc != adoptedSource {
 		desc = adoptedSource + " · " + desc
+	}
+	if validHash(it.Mod.Source) {
+		desc = "自定义 · 未经平台审核 · " + desc
+	}
+	if it.Registry != nil && !strings.HasPrefix(desc, community) {
+		desc = community + " · " + desc
+	}
+	if installed {
+		meta := a.local.Details[id]
+		if risk := a.catalog.revoked(meta.PackageHash, meta.Registry); risk != "" {
+			desc = risk + " · 请更新或卸载"
+		}
 	}
 	desc = frameworkName(id) + " · " + desc
 	pick := a.picks[id]
@@ -491,6 +507,17 @@ func main() {
 				return
 			}
 			a.host.Post(func() { a.scan(true) })
+			if registryConfigured() {
+				go func() {
+					for range time.Tick(30 * time.Minute) {
+						a.host.Post(func() {
+							if !a.busy.Peek() && a.cfg.CheckUpdates && !a.cfg.RegistryDisabled && !pendingGame(a.local) {
+								a.refresh()
+							}
+						})
+					}
+				}()
+			}
 		})
 	})
 	if e := mygo.App.Run(); e != nil {

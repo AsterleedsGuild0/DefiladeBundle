@@ -396,6 +396,17 @@ func (a *desktop) refreshMirrors() {
 		}, "镜像列表已更新", nil
 	})
 }
+func (e endpoint) consentKey() string { return digest([]byte("custom-source-v1\x00" + e.Address)) }
+func (e endpoint) trusted() bool      { return !e.Disabled && e.Consent == e.consentKey() }
+func (a *desktop) trustSource(old, addr string) bool {
+	detail := "此源未经社区平台审核，作者可随时更改内容。MOD 可执行脚本并读写本机文件。请核对地址，仅继续使用你信任的来源。\n"
+	if old != "" && old != addr {
+		detail += "原地址：" + old + "\n"
+	}
+	detail += "地址：" + addr
+	result, err := mygo.Dialog.Message(mygo.MessageOptions{Parent: a.win, Type: mygo.MessageWarning, Message: "信任这个自定义数据源？", Detail: detail, Buttons: []string{"取消", "我了解风险，继续"}, CancelButton: 0, DefaultButton: 0})
+	return err == nil && result.Button == 1
+}
 func (a *desktop) sources() {
 	list := a.cfg.Sources
 	input := ui.NewSignal("")
@@ -405,9 +416,28 @@ func (a *desktop) sources() {
 		c := a.cfg
 		c.Sources = next
 		if a.save(c) {
+			for id, it := range a.items {
+				if validHash(it.Mod.Source) {
+					delete(a.items, id)
+				}
+			}
 			a.invalidate()
 			a.refresh()
 		}
+	}
+	authorize := func(next []endpoint, index int, old string) {
+		entry := &next[index]
+		a.run("检查外部源", func(ctx context.Context, n *network) (func(), string, error) {
+			if !a.trustSource(old, entry.Address) {
+				return nil, "已取消", nil
+			}
+			src, e := n.source(ctx, entry.Address)
+			if e != nil {
+				return nil, "", e
+			}
+			entry.Consent = entry.consentKey()
+			return func() { save(next) }, "已确认 " + src.Name, nil
+		})
 	}
 	ui.Row().Style(card).Children(func() {
 		tile(pages[3], blue, blueTint)
@@ -417,6 +447,37 @@ func (a *desktop) sources() {
 		})
 		ui.Spacer()
 		badge("内置  ·  3 个 MOD", blue, blueTint)
+	})
+	ui.Row().Style(card).Children(func() {
+		ui.Text(community).Style(strong)
+		status := a.sourceInfo[registrySource]
+		if !registryConfigured() {
+			status = "此构建未配置社区源"
+		} else if a.cfg.RegistryDisabled {
+			status = "已停用"
+		} else if status == "" {
+			status = "待检测"
+		}
+		ui.Text(status).Style(muted, s.Grow(1), s.SingleLine(true)).Tooltip(status)
+		if registryConfigured() {
+			label := "停用社区源"
+			if a.cfg.RegistryDisabled {
+				label = "启用社区源"
+			}
+			a.button(label, func() {
+				cfg := a.cfg
+				cfg.RegistryDisabled = !cfg.RegistryDisabled
+				if a.save(cfg) {
+					for id, it := range a.items {
+						if it.Registry != nil {
+							delete(a.items, id)
+						}
+					}
+					a.invalidate()
+					a.refresh()
+				}
+			})
+		}
 	})
 	ui.Column().Style(card).Children(func() {
 		row(func() {
@@ -453,21 +514,17 @@ func (a *desktop) sources() {
 				}
 				next := slices.Clone(list)
 				if edit < 0 {
-					next = append(next, entry)
-				} else {
-					entry.Disabled = next[edit].Disabled
-					next[edit] = entry
+					authorize(append(next, entry), len(next), "")
+					return
 				}
-				a.run("检查外部源", func(ctx context.Context, n *network) (func(), string, error) {
-					if !a.confirm("仅添加可信作者的数据源", "MOD 可执行游戏脚本。\n"+entry.Address) {
-						return nil, "已取消", nil
-					}
-					src, e := n.source(ctx, entry.Address)
-					if e != nil {
-						return nil, "", e
-					}
-					return func() { save(next) }, "已添加 " + src.Name, nil
-				})
+				if next[edit].Address == addr {
+					next[edit].Name = entry.Name
+					save(next)
+					return
+				}
+				entry.Disabled = next[edit].Disabled
+				next[edit] = entry
+				authorize(next, edit, list[edit].Address)
 			})
 		})
 	})
@@ -478,8 +535,11 @@ func (a *desktop) sources() {
 			if title == "" {
 				title = "待检测"
 			}
-			if entry.Disabled {
-				title = "已停用"
+			if !entry.trusted() {
+				title = "待确认风险"
+				if entry.Disabled {
+					title = "已停用"
+				}
 				toggle = "启用"
 			}
 			if entry.Name != "" && !strings.HasPrefix(title, entry.Name) {
@@ -488,7 +548,16 @@ func (a *desktop) sources() {
 			ui.Text(title).Style(strong)
 			ui.Text(entry.Address).Style(muted)
 			row(func() {
-				a.button(toggle, func() { next := slices.Clone(list); next[i].Disabled = !entry.Disabled; save(next) })
+				a.button(toggle, func() {
+					next := slices.Clone(list)
+					next[i].Disabled = entry.trusted()
+					next[i].Consent = ""
+					if next[i].Disabled {
+						save(next)
+						return
+					}
+					authorize(next, i, "")
+				})
 				a.button("编辑", func() { edit = i; input.Set(entry.Address); alias.Set(entry.Name) })
 				a.button("删除", func() { save(slices.Delete(slices.Clone(list), i, i+1)) })
 				if i > 0 {
@@ -496,6 +565,9 @@ func (a *desktop) sources() {
 				}
 				a.button("测试", func() {
 					a.run("测试数据源", func(ctx context.Context, n *network) (func(), string, error) {
+						if !entry.trusted() && !a.trustSource("", entry.Address) {
+							return nil, "已取消", nil
+						}
 						src, e := n.source(ctx, entry.Address)
 						return nil, src.summary(), e
 					})

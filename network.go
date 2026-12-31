@@ -25,6 +25,7 @@ const automatic = "自动选择"
 var builtinMirrors []byte
 
 type endpoint struct {
+	Consent      string `json:",omitempty"`
 	Address      string
 	Disabled     bool
 	Name         string
@@ -35,6 +36,7 @@ type settings struct {
 	Password                          string `json:"-"`
 	Token                             string `json:"-"`
 	Sources                           []endpoint
+	RegistryDisabled                  bool
 	Mirrors                           []endpoint `json:"-"`
 	Theme                             string
 	CheckUpdates                      bool
@@ -46,12 +48,14 @@ type settings struct {
 func (c settings) secretKey() string { return "proxy-" + digest([]byte(c.Proxy+"\x00"+c.User)) }
 
 type network struct {
-	cfg      settings
-	client   *http.Client
-	progress func(string, float64)
-	blocked  map[string]bool
-	quota    *quotaError
-	badToken bool
+	catalog   *directory
+	associate func(item) bool
+	cfg       settings
+	client    *http.Client
+	progress  func(string, float64)
+	blocked   map[string]bool
+	quota     *quotaError
+	badToken  bool
 }
 
 func connect(c settings, progress func(string, float64)) (*network, error) {
@@ -252,8 +256,14 @@ func (n *network) download(ctx context.Context, a candidate, kind string) (strin
 	if !validHash(a.Hash) || !secureURL(a.URL) || a.Size > limit {
 		return "", errors.New("缺少可信下载信息")
 	}
+	if reason := n.catalog.revoked(a.Hash, nil); reason != "" {
+		return "", errors.New(reason)
+	}
 	dst := filepath.Join(dataDir, "cache", strings.ToLower(a.Hash))
 	if h, e := hashFile(dst); e == nil && strings.EqualFold(h, a.Hash) {
+		if st, err := os.Stat(dst); err != nil || a.Size > 0 && st.Size() != a.Size {
+			return "", badHash
+		}
 		return dst, nil
 	}
 	if e := os.MkdirAll(filepath.Dir(dst), 0700); e != nil {

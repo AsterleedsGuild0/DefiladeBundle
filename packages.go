@@ -223,7 +223,37 @@ func parsePlugin(name, base string, files map[string][]byte) (bundle, error) {
 	return b, nil
 }
 
+func communityPackage(file string) error {
+	z, e := zip.OpenReader(file)
+	if e != nil {
+		return e
+	}
+	defer z.Close()
+	manifests := 0
+	for _, f := range z.File {
+		name := strings.ToLower(f.Name)
+		if f.Flags&1 != 0 || f.UncompressedSize64 > limit || f.UncompressedSize64 > 100*f.CompressedSize64 {
+			return errors.New("社区 ZIP 加密或解压比例异常")
+		}
+		switch path.Ext(name) {
+		case ".exe", ".dll", ".gdextension", ".so", ".dylib":
+			return errors.New("社区包禁止原生扩展")
+		}
+		if path.Base(name) == "plugin.json" || path.Base(name) == "mod.json" {
+			manifests++
+		}
+	}
+	if manifests != 1 {
+		return errors.New("社区包必须恰好包含一个插件")
+	}
+	return nil
+}
 func sourcePackage(ctx context.Context, file string, m mod, tag string) (bundle, error) {
+	if m.Provider == "registry" {
+		if e := communityPackage(file); e != nil {
+			return bundle{}, e
+		}
+	}
 	bs, e := readPackages(ctx, file)
 	if e != nil {
 		return bundle{}, e

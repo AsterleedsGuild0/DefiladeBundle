@@ -12,10 +12,13 @@ import (
 )
 
 type item struct {
-	Mod    mod
-	Latest candidate
-	Err    string
-	Origin string
+	Registry *registryRecord
+	Release  *recommendation
+	Revision int64
+	Mod      mod
+	Latest   candidate
+	Err      string
+	Origin   string
 }
 
 const (
@@ -303,9 +306,12 @@ func (n *network) build(ctx context.Context, s state, action string, ids []strin
 		return p, p.repairSE()
 	}
 	var packages []bundle
+	if _, e := n.registry(ctx, false); e != nil {
+		return nil, e
+	}
 	if action == localImport {
 		for _, src := range ids {
-			group, e := readPackages(ctx, src)
+			group, e := n.importPackage(ctx, src, items, p)
 			if e != nil {
 				return nil, e
 			}
@@ -342,9 +348,18 @@ func (n *network) build(ctx context.Context, s state, action string, ids []strin
 				if old.Source != it.Mod.Source && old.Source != adoptedSource {
 					return nil, fmt.Errorf("%s 来源冲突，请先卸载", rawID(id))
 				}
-				if !newer(it.Latest.Version, old.Version) {
+				if !it.upgrade(old, s.Details[id]) {
 					continue
 				}
+			}
+			if it.Registry != nil {
+				if err := n.checkRevision(ctx, it.Revision); err != nil {
+					return nil, err
+				}
+				if reason := n.catalog.revoked(it.Latest.Hash, it.Registry); reason != "" {
+					return nil, errors.New(reason)
+				}
+				p.catalogRevision = it.Revision
 			}
 			file, e := n.download(ctx, it.Latest, "release")
 			if e != nil {
@@ -353,6 +368,13 @@ func (n *network) build(ctx context.Context, s state, action string, ids []strin
 			b, e := sourcePackage(ctx, file, it.Mod, it.Latest.Version)
 			if e != nil {
 				return nil, e
+			}
+			b.bind(it)
+			if validHash(it.Mod.Source) {
+				p.notices = append(p.notices, it.Mod.Name+" · 自定义 · 未经平台审核")
+			}
+			if old := s.Details[id].Registry; old != nil && it.Registry != nil && it.Latest.Version == s.Components[id].Version {
+				p.notices = append(p.notices, fmt.Sprintf("%s 修订更新 SHA256：%s → %s", it.Mod.Name, old.SHA256, it.Registry.SHA256))
 			}
 			packages = append(packages, b)
 		}

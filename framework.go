@@ -78,8 +78,12 @@ func protectedSE(p string) bool {
 }
 
 type modDetails struct {
-	Directory                  string `json:",omitempty"`
-	UserData                   bool   `json:",omitempty"`
+	Registry                   *registryRecord `json:",omitempty"`
+	Requires                   []constraint    `json:",omitempty"`
+	Conflicts                  []constraint    `json:",omitempty"`
+	PackageHash                string          `json:",omitempty"`
+	Directory                  string          `json:",omitempty"`
+	UserData                   bool            `json:",omitempty"`
 	Author, Description, MinSE string
 	Depends                    []string
 }
@@ -212,6 +216,9 @@ func checkSEPlugins(s state) error {
 	})
 }
 func (s state) dependencies() error {
+	if e := s.registryConstraints(); e != nil {
+		return e
+	}
 	seen := map[string]bool{}
 	var visit func(string) error
 	visit = func(id string) error {
