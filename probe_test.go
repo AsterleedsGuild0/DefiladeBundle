@@ -92,7 +92,7 @@ func TestProbeGitHubRefusalDetail(t *testing.T) {
 		case r.URL.Host != "api.github.com":
 			return 404, nil, ""
 		case r.Header.Get("Authorization") != "":
-			return 403, quotaHeaders("4986", "5000", reset), `{"message":"` + message + `"}`
+			return 403, quotaHeaders("4986", "5000", reset), `{"message":"` + message + `: https://github.com/settings/personal-access-tokens/123"}`
 		default:
 			return 200, quotaHeaders("54", "60", reset), `[]`
 		}
@@ -102,6 +102,12 @@ func TestProbeGitHubRefusalDetail(t *testing.T) {
 		t.Fatal("anonymous API response should still count as reachable")
 	}
 	notice := strings.Join(n.notices(), "")
+	a := newDesktop(defaultSettings())
+	a.record("检查更新", "提示", notice+"；HTTP 403：另一个仓库")
+	logged := a.activity.Peek()[0].Message
+	if !strings.Contains(logged, "仅此仓库改用匿名请求；HTTP 403") || strings.Contains(logged, "/123") {
+		t.Fatalf("trailing URL damaged the next log entry: %s", logged)
+	}
 	for _, want := range []string{official[0].Repo, "HTTP 403", message, "4986/5000", reset.Format("15:04"), "匿名"} {
 		if !strings.Contains(notice, want) {
 			t.Fatalf("missing %q in %s", want, notice)
@@ -110,14 +116,12 @@ func TestProbeGitHubRefusalDetail(t *testing.T) {
 	if !strings.Contains(n.quotaText(), "54/60") {
 		t.Fatal("anonymous quota was lost")
 	}
-	cfg := defaultSettings()
-	cfg.Timings = measurements
-	saved, err := json.Marshal(cfg)
+	a.cfg.Timings = measurements
+	saved, err := json.Marshal(a.cfg)
 	must(t, err)
 	if strings.Contains(string(saved), message) {
 		t.Fatal("diagnostic persisted in settings")
 	}
-	a := newDesktop(cfg)
 	a.probeQuota = notice + "\n" + n.quotaText()
 	a.page.Set(pages[4])
 	tt := ui.NewTester(a.view, 940, 720)

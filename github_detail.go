@@ -13,7 +13,7 @@ import (
 // A response may echo credentials other than the currently configured ones.
 var githubCredential = regexp.MustCompile(`(?i)(?:github_pat|gh[pousr])_[a-z0-9_]+` +
 	`|\b(?:bearer|basic)\s+["']?[^\s,;"']+` +
-	`|(?:[a-z][a-z0-9+.-]*:)?//[^/\s]+@[^\s]*|https?://[^\s?]+\?[^\s]*`)
+	`|(?:[a-z][a-z0-9+.-]*:)?//[^/\s]+@[^\s]*`)
 
 func (n *network) githubText(s string) string {
 	const mask = "[已隐藏]"
@@ -29,6 +29,9 @@ func (n *network) githubText(s string) string {
 		}
 		return r
 	}, s)
+	// Mask links before joining notices. A trailing URL would otherwise
+	// swallow the fallback explanation and the next status in the log.
+	s = privateURL.ReplaceAllString(s, "[URL]")
 	s = githubCredential.ReplaceAllString(s, mask)
 	s = strings.Join(strings.Fields(s), " ")
 	// Redact before truncating, even when a credential crosses the cutoff.
