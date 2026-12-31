@@ -27,8 +27,29 @@ func (a *desktop) plugins() []string {
 }
 func (a *desktop) loaderPage() {
 	a.directory()
-	hasSE := a.local.Components[seCore].Version != ""
-	if hasSE && a.local.Revision > 0 {
+	filter := ui.NewSignal(allLoaders)
+	row(func() {
+		ui.Spacer()
+		ui.Select(filter, loaderChoices).Style(s.Width(158))
+	})
+	ui.Dynamic(func() {
+		selected := filter.Get()
+		if selected == allLoaders || selected == frameworkName(coreID) {
+			a.dflCard(selected == allLoaders)
+		}
+		if selected == allLoaders || selected == frameworkName(seCore) {
+			a.seCard()
+		}
+		for _, id := range []string{zhID, trainerID} {
+			if selected == allLoaders || selected == frameworkName(id) {
+				a.standaloneCard(id)
+			}
+		}
+	})
+}
+
+func (a *desktop) dflCard(showModes bool) {
+	if showModes && a.local.Components[seCore].Version != "" && a.local.Revision > 0 {
 		row(func() {
 			ui.Text("加载配置").Style(strong)
 			ui.Spacer()
@@ -76,6 +97,10 @@ func (a *desktop) loaderPage() {
 			}
 		})
 	})
+}
+
+func (a *desktop) seCard() {
+	hasSE := a.local.Components[seCore].Version != ""
 	ui.Column().Style(card).Children(func() {
 		row(func() {
 			tile(pages[1], violet, purpleTint)
@@ -122,26 +147,39 @@ func (a *desktop) loaderPage() {
 			})
 		}
 	})
-	for _, id := range []string{zhID, trainerID} {
-		spec := standalone[id]
-		_, manual := a.manual[id]
-		if a.local.Components[id].Version == "" && !manual {
-			continue
+}
+
+func (a *desktop) standaloneCard(id string) {
+	spec := standalone[id]
+	it := a.items[id]
+	ui.Row().Style(card).Children(func() {
+		tile(pages[1], blue, blueTint)
+		ui.Text(spec.name).Style(strong)
+		ui.Text(spec.loader).Style(muted)
+		ui.Spacer()
+		if _, manual := a.manual[id]; manual {
+			badge("未接管", amber, amberTint)
+			return
 		}
-		ui.Row().Style(card).Children(func() {
-			tile(pages[1], blue, blueTint)
-			ui.Text(spec.name).Style(strong)
-			ui.Text(spec.loader).Style(muted)
-			ui.Spacer()
-			if manual {
-				badge("未接管", amber, amberTint)
-				return
-			}
-			ui.Text(a.local.Components[id].Version).Style(muted)
+		c, installed := a.local.Components[id]
+		if installed {
+			ui.Text(c.Version).Style(muted)
 			a.standaloneButton(id)
 			a.button("卸载", func() { a.action(uninstall, id) })
-		})
-	}
+		}
+		if id == trainerID {
+			a.button("蓝奏云 · "+trainerCode, a.openTrainer)
+			a.button("导入 ZIP", func() { a.action(localImport) })
+		} else if !installed || it.upgrade(c, a.local.Details[id]) {
+			label := "安装汉化"
+			if installed {
+				label = "更新至 " + it.Latest.Version
+			}
+			ui.PrimaryButton(label).Disabled(func() bool {
+				return a.busy.Get() || a.local.Root == "" || it.Err != "" || it.Latest.URL == ""
+			}).OnClick(func() { a.action(install, id) })
+		}
+	})
 }
 
 func (a *desktop) standaloneButton(id string) {
@@ -534,10 +572,10 @@ func (a *desktop) sources() {
 		tile(pages[3], blue, blueTint)
 		ui.Column().Style(s.Gap(5)).Children(func() {
 			ui.Text("内置数据源").Style(strong)
-			ui.Text("多人扩容、性能优化、战报分析").Style(muted)
+			ui.Text("多人扩容、性能优化、战报分析、汉化补丁、单人训练器（手动下载）").Style(muted)
 		})
 		ui.Spacer()
-		badge("内置  ·  3 个 MOD", blue, blueTint)
+		badge(fmt.Sprintf("内置  ·  %d 个 MOD", len(builtins)), blue, blueTint)
 	})
 	ui.Row().Style(card).Children(func() {
 		ui.Text(community).Style(strong)
@@ -785,10 +823,7 @@ func (a *desktop) transferData(importing bool) {
 					a.notify(err.Error())
 				}
 			}
-			a.items = map[string]item{}
-			for _, m := range official {
-				a.items[m.ID] = item{Mod: m, Origin: m.Source}
-			}
+			a.items = builtinItems()
 			a.sourceInfo = map[string]string{}
 			a.invalidate()
 			a.inspect()

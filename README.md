@@ -1,6 +1,6 @@
 # Defilade MOD Manager
 
-为 Steam 版 Defilade 管理 DFL 和 DefiladeSE 模组，也可接管已有的独立汉化和单人训练器、恢复逆潮整合包备份的模组。安装前可预览文件变更，安装后可检查完整性、更新、卸载或还原原件。
+为 Steam 版 Defilade 管理 DFL 和 DefiladeSE 模组，也可在线安装和更新[汉化补丁](https://github.com/Minidoracat/Defilade_zh/releases/latest)、导入[单人训练器](https://space.bilibili.com/1088936468) ZIP、恢复逆潮整合包备份的模组。安装前可预览文件变更，安装后可检查完整性、更新、卸载或还原原件。
 
 [下载正式版](https://github.com/AsterleedsGuild0/DefiladeBundle/releases) · [开发构建](https://github.com/AsterleedsGuild0/DefiladeBundle/actions/workflows/release.yml) · [使用说明](INSTALL.md) · [构建与发布](RELEASING.md) · [社区模组仓库](https://github.com/AsterleedsGuild0/DefiladeModRegistry)
 

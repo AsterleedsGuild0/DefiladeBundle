@@ -36,7 +36,12 @@
 
 ## 独立 MOD 与逆潮整合包
 
-关闭游戏后点击「检查更新」。在「MOD 管理」筛选「独立 MOD」，可以分别启停游戏汉化（`hid.dll`）和单人训练器（`avrt.dll`），也可在「加载器与依赖」卸载。仅接管已识别的 DLL 版本。停用会备份并移除对应 DLL，重新启用时从备份恢复；不切换 DFL 或 DefiladeSE。卸载保留 `config.cfg`、`mod.cfg` 和存档。
+「MOD 管理」和「加载器与依赖」均可按 DFL、DefiladeSE、汉化（`hid.dll`）或训练器（`avrt.dll`）筛选。
+
+- [游戏汉化补丁](https://github.com/Minidoracat/Defilade_zh/releases/latest)：关闭游戏，点击「检查更新」，在汉化卡片安装或更新。使用 Minidoracat 的 Windows 正式版，下载后校验 SHA256。也可导入完整 ZIP。
+- [单人训练器](https://space.bilibili.com/1088936468)：点击「获取补丁」打开[作者网盘](https://sczmlp.lanzoum.com/b0o0lpded)（提取码 `1yxe`），下载适配游戏版本的 ZIP，点击「导入 ZIP」。包内须包含同一目录下的 `avrt.dll` 和 `mods/defilade_solo_trainer/`。管理器不执行安装脚本，也不会自动下载训练器。
+
+只接受已识别的独立加载器 DLL。独立补丁不需要 DFL 或 DefiladeSE。停用会备份并移除对应 DLL，更新时保持停用，重新启用时从备份恢复。更新与卸载保留 `config.cfg`、`mod.cfg` 和存档。
 
 外部安装器替换同目录、同 ID 的 DefiladeSE 模组后，重新扫描可同步新版清单和文件记录。仅修改脚本不会自动覆盖原校验记录。
 

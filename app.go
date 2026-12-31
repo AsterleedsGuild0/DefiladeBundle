@@ -55,16 +55,13 @@ func defaultSettings() settings {
 }
 func newDesktop(c settings) *desktop {
 	d, _ := parseLoader(baseline)
-	a := &desktop{cfg: c, dfl: d, items: map[string]item{}, local: empty(""), picks: map[string]*ui.Signal[bool]{}, page: ui.NewSignal(pages[0]), status: ui.NewSignal("就绪"), game: ui.NewSignal(c.Game), query: ui.NewSignal(""), filter: ui.NewSignal("全部"), busy: ui.NewSignal(false), editing: ui.NewSignal(false), revision: ui.NewSignal(0), progress: ui.NewSignal(-1.0)}
+	a := &desktop{cfg: c, dfl: d, items: builtinItems(), local: empty(""), picks: map[string]*ui.Signal[bool]{}, page: ui.NewSignal(pages[0]), status: ui.NewSignal("就绪"), game: ui.NewSignal(c.Game), query: ui.NewSignal(""), filter: ui.NewSignal("全部"), busy: ui.NewSignal(false), editing: ui.NewSignal(false), revision: ui.NewSignal(0), progress: ui.NewSignal(-1.0)}
 	a.loaderFilter = ui.NewSignal(allLoaders)
 	a.health = ui.NewSignalFunc(backupInfo{Title: "尚未选择游戏"}, nil)
 	a.activity = ui.NewSignalFunc([]event(nil), nil)
 	a.sourceInfo = map[string]string{}
 	a.cacheSize = ui.NewSignal("计算中")
 	a.preview = ui.NewSignal[*confirmation](nil)
-	for _, m := range official {
-		a.items[m.ID] = item{Mod: m, Origin: "内置"}
-	}
 	return a
 }
 func (a *desktop) invalidate() {
@@ -215,13 +212,10 @@ func (a *desktop) refresh() {
 	}
 	installedDFL := a.local.Revision
 	a.run("正在检查更新", func(ctx context.Context, n *network) (func(), string, error) {
-		rows := map[string]item{}
+		rows := builtinItems()
 		info := map[string]string{}
 		origins := map[string]string{}
 		var issues []string
-		for _, m := range official {
-			rows[m.ID] = item{Mod: m, Origin: "内置"}
-		}
 		catalog, err := n.registry(ctx, true)
 		if err != nil {
 			issues = append(issues, community+"："+err.Error())
@@ -295,7 +289,7 @@ func (a *desktop) refresh() {
 			if ctx.Err() != nil {
 				return nil, "", ctx.Err()
 			}
-			if it.Err != "" || it.Registry != nil {
+			if it.Err != "" || it.Registry != nil || it.Mod.Provider == "manual" {
 				continue
 			}
 			n.progress("检查 "+it.Mod.Name, -1)

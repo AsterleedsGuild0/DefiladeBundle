@@ -10,11 +10,25 @@ import (
 )
 
 const (
-	standaloneLabel  = "独立 MOD"
+	trainerDownload  = "https://sczmlp.lanzoum.com/b0o0lpded"
+	trainerCode      = "1yxe"
 	zhID             = "standalone:defilade_zh"
 	trainerID        = "standalone:defilade_solo_trainer"
 	toggleStandalone = "切换独立 MOD"
 )
+
+var builtins = slices.Concat(official, []mod{
+	{ID: zhID, Name: standalone[zhID].name, Author: "Minidoracat", Homepage: "https://github.com/Minidoracat/Defilade_zh", Provider: "github", Repo: "Minidoracat/Defilade_zh", Archive: "Defilade_zh-win64-{tag}.zip", Source: "官方"},
+	{ID: trainerID, Name: standalone[trainerID].name, Author: "sczmlp", Homepage: "https://space.bilibili.com/1088936468", Provider: "manual", Source: localSource},
+})
+
+func builtinItems() map[string]item {
+	rows := make(map[string]item, len(builtins))
+	for _, m := range builtins {
+		rows[m.ID] = item{Mod: m, Origin: "内置"}
+	}
+	return rows
+}
 
 type standaloneSpec struct {
 	name, dir, loader, hash, versionFile, entry string
@@ -25,7 +39,7 @@ type standaloneSpec struct {
 var standalone = map[string]standaloneSpec{
 	zhID: {
 		"游戏汉化补丁", "defilade_zh", "hid.dll", "d2283bd29a3ff3104d0cf6a2c2547d1ed014772971de8e389c34d91ef7fa87d3", "VERSION", "bootstrap.gd",
-		[]string{"credit.gd", "font_patch.gd", "patcher.gd", "translator.gd", "update.gd", "icudt_godot.dat", "messages_zh_CN.json", "patterns_zh_CN.json", "licenses/ICU-LICENSE.txt", "licenses/OFL-NotoSansSC.txt", "licenses/OFL-NotoSansTC.txt", "licenses/LICENSE", "licenses/LICENSE-CC-BY-NC-4.0.txt", "licenses/NOTICE-TRANSLATIONS.txt"},
+		[]string{"credit.gd", "font_patch.gd", "patcher.gd", "translator.gd", "update.gd", "icudt_godot.dat", "messages_zh_CN.json", "patterns_zh_CN.json", "messages_zh_TW.json", "patterns_zh_TW.json", "fonts/NotoSansTC[wght].ttf", "fonts/NotoSansSC[wght].ttf", "licenses/ICU-LICENSE.txt", "licenses/OFL-NotoSansSC.txt", "licenses/OFL-NotoSansTC.txt", "licenses/LICENSE", "licenses/LICENSE-CC-BY-NC-4.0.txt", "licenses/NOTICE-TRANSLATIONS.txt"},
 	},
 	trainerID: {
 		"单人训练器", "mods/defilade_solo_trainer", "avrt.dll", "0d4b5572cfc3b7d15ea8935d295b3b6ab7ed1d3346012dcefcae05d2ba9bd36f", "core/version_info.gd", "main.gd",
@@ -40,19 +54,55 @@ func (spec standaloneSpec) allows(name string) bool {
 
 var trainerVersion = regexp.MustCompile(`(?m)^const\s+PLUGIN_VERSION\s*:?=\s*"([^"]+)"`)
 
+func standaloneVersion(id string, data []byte) string {
+	if id == trainerID {
+		match := trainerVersion.FindSubmatch(data)
+		if len(match) != 2 {
+			return ""
+		}
+		data = match[1]
+	}
+	return "v" + strings.TrimPrefix(string(bytes.TrimSpace(data)), "v")
+}
+
+func (spec standaloneSpec) config() string {
+	if spec.dir == "defilade_zh" {
+		return spec.dir + "/config.cfg"
+	}
+	return spec.dir + "/mod.cfg"
+}
+
+func standalonePackage(id, base string, files map[string][]byte) (bundle, error) {
+	spec := standalone[id]
+	version := standaloneVersion(id, files[base+spec.dir+"/"+spec.versionFile])
+	if !validTag(version) || digest(files[base+spec.loader]) != spec.hash {
+		return bundle{}, fmt.Errorf("%s 版本无效或 %s 不是已知版本", spec.name, spec.loader)
+	}
+	b := bundle{id: id, component: component{spec.name, localSource, version}, files: map[string][]byte{}}
+	for _, rel := range append([]string{spec.entry, spec.versionFile}, spec.assets...) {
+		name := spec.dir + "/" + rel
+		data := files[base+name]
+		if len(data) == 0 {
+			if id == zhID && rel == "update.gd" {
+				continue // Nexus builds omit the in-game updater.
+			}
+			return bundle{}, fmt.Errorf("%s 安装包缺少 %s", spec.name, name)
+		}
+		b.files[name] = data
+	}
+	b.files[spec.loader] = files[base+spec.loader]
+	if cfg := spec.config(); len(files[base+cfg]) > 0 {
+		b.files[cfg] = files[base+cfg]
+	}
+	return b, nil
+}
+
 func (spec standaloneSpec) discover(s state, id string) (externalMod, bool) {
 	data, err := readExternal(s.Root, spec.dir+"/"+spec.versionFile)
 	if err != nil {
 		return externalMod{}, false
 	}
-	if id == trainerID {
-		match := trainerVersion.FindSubmatch(data)
-		if len(match) != 2 {
-			return externalMod{}, false
-		}
-		data = match[1]
-	}
-	version := "v" + strings.TrimPrefix(string(bytes.TrimSpace(data)), "v")
+	version := standaloneVersion(id, data)
 	if !validTag(version) || s.Components[id].Version == version {
 		return externalMod{}, false
 	}

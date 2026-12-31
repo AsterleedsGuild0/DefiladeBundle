@@ -308,7 +308,7 @@ func (it item) upgrade(c component, meta modDetails) bool {
 	if c.Source == adoptedSource && isSE(it.Mod.ID) && it.Mod.Name != c.Name {
 		return false
 	}
-	if it.Err != "" || c.Source != it.Mod.Source && c.Source != adoptedSource {
+	if it.Err != "" || c.Source != it.Mod.Source && c.Source != adoptedSource && it.Mod.ID != zhID {
 		return false
 	}
 	if it.Registry == nil {

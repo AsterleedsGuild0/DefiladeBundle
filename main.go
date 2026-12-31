@@ -192,15 +192,17 @@ func (a *desktop) directory() {
 
 const allLoaders = "全部加载器"
 
+var loaderChoices = []string{allLoaders, frameworkName(coreID), frameworkName(seCore), frameworkName(zhID), frameworkName(trainerID)}
+
 func (a *desktop) mods() {
 	rows := maps.Clone(a.items)
 	for id, ext := range a.manual {
-		if id != seCore {
+		if id != seCore && standalone[id].loader == "" {
 			rows[id] = item{Mod: mod{ID: id, Name: ext.Name}, Origin: ext.Description}
 		}
 	}
 	for id, c := range a.local.Components {
-		if isCore(id) {
+		if isCore(id) || standalone[id].loader != "" {
 			continue
 		}
 		if c.Source == adoptedSource && isSE(id) && rows[id].Mod.Name != c.Name {
@@ -216,7 +218,7 @@ func (a *desktop) mods() {
 		}
 	}
 	var ids []string
-	for _, m := range official {
+	for _, m := range builtins {
 		ids = append(ids, m.ID)
 	}
 	for _, id := range slices.Sorted(maps.Keys(rows)) {
@@ -224,9 +226,8 @@ func (a *desktop) mods() {
 			ids = append(ids, id)
 		}
 	}
-	loaders := []string{allLoaders, frameworkName(coreID), frameworkName(seCore), standaloneLabel}
 	counts := map[string]map[string]int{}
-	for _, name := range loaders {
+	for _, name := range loaderChoices {
 		counts[name] = map[string]int{}
 	}
 	status := map[string]string{}
@@ -264,23 +265,26 @@ func (a *desktop) mods() {
 			})).OnClick(func() { a.filter.Set(tab) })
 		}
 		ui.Spacer()
-		ui.Select(a.loaderFilter, loaders).Style(s.Width(148))
+		ui.Select(a.loaderFilter, loaderChoices).Style(s.Width(158))
 		ui.TextInput(a.query).Placeholder("搜索 MOD").Style(s.Width(180))
 	})
 	ui.Dynamic(func() {
 		q, filter, loader := strings.ToLower(a.query.Get()), a.filter.Get(), a.loaderFilter.Get()
 		var visible, selectable []string
+		readonly := 0
 		for _, id := range ids {
 			it := rows[id]
 			if loader != allLoaders && frameworkName(id) != loader ||
 				filter == "已安装" && status[id] == "未安装" ||
 				filter == "可更新" && status[id] != "可更新" ||
-				q != "" && !strings.Contains(strings.ToLower(it.Mod.Name+rawID(id)), q) {
+				q != "" && !strings.Contains(strings.ToLower(it.Mod.Name+rawID(id)+it.Mod.Author+frameworkName(id)), q) {
 				a.picks[id].Set(false)
 				continue
 			}
 			visible = append(visible, id)
-			if _, manual := a.manual[id]; !manual {
+			if _, manual := a.manual[id]; manual {
+				readonly++
+			} else if id != trainerID || status[id] != "未安装" {
 				selectable = append(selectable, id)
 			}
 		}
@@ -303,7 +307,11 @@ func (a *desktop) mods() {
 		})
 		ui.Divider()
 		if len(selectable) == 0 && len(visible) > 0 {
-			ui.Text("手动安装的 MOD 仅供查看，不参与批量操作。").Style(muted)
+			if readonly > 0 {
+				ui.Text("手动安装的 MOD 仅供查看，不参与批量操作。").Style(muted)
+			} else {
+				ui.Text("从作者网盘下载后，导入单人训练器 ZIP。").Style(muted)
+			}
 			return
 		}
 		row(func() {
@@ -314,14 +322,14 @@ func (a *desktop) mods() {
 				}
 			})
 			ui.Text(func() string { return fmt.Sprintf("已选 %d / %d", len(selected()), len(selectable)) }).Style(muted)
-			if n := len(visible) - len(selectable); n > 0 {
-				ui.Text(fmt.Sprintf("只读 %d", n)).Style(muted)
+			if readonly > 0 {
+				ui.Text(fmt.Sprintf("只读 %d", readonly)).Style(muted)
 			}
 			ui.Spacer()
 			disabled := func() bool { return a.busy.Get() || len(selected()) == 0 || a.local.Root == "" }
 			ui.Button("卸载所选").Style(s.TextColor(red)).Disabled(disabled).OnClick(func() { a.action(uninstall, selected()...) })
 			ui.PrimaryButton("安装 / 更新所选").Disabled(func() bool {
-				return a.busy.Get() || a.local.Root == "" || !slices.ContainsFunc(selected(), func(id string) bool { return standalone[id].loader == "" })
+				return a.busy.Get() || a.local.Root == "" || !slices.ContainsFunc(selectable, func(id string) bool { return id != trainerID && a.picks[id].Get() })
 			}).OnClick(func() { a.action(install, selected()...) })
 		})
 	})
@@ -392,6 +400,23 @@ func (a *desktop) modCard(it item, status string) {
 	if it.Registry != nil && !strings.HasPrefix(desc, community) {
 		desc = community + " · " + desc
 	}
+	if spec, ok := standalone[id]; ok {
+		desc = it.Mod.Author
+		if id == trainerID {
+			desc += " · 蓝奏云提取码 " + trainerCode
+		}
+		if it.Err != "" {
+			desc += " · " + it.Err
+		}
+		if installed && c.Source != "官方" {
+			desc += " · " + c.Source
+		}
+		if manual {
+			desc += " · 未接管 " + spec.loader
+		} else if a.local.Disabled[id] && status == "可更新" {
+			desc += " · 已停用"
+		}
+	}
 	if installed {
 		meta := a.local.Details[id]
 		if risk := a.catalog.revoked(meta.PackageHash, meta.Registry); risk != "" {
@@ -400,16 +425,17 @@ func (a *desktop) modCard(it item, status string) {
 	}
 	desc = frameworkName(id) + " · " + desc
 	pick := a.picks[id]
+	unselectable := manual || id == trainerID && !installed
 	ui.Row().Style(card, s.Padding(15, 14), s.Gap(12), s.Dynamic(func() s.Attr {
 		if pick.Get() {
 			return s.Of(s.Background(blueTint), s.BorderColor(blue))
 		}
 		return s.Attr{}
 	})).Children(func() {
-		ui.Checkbox(pick, "").Label(it.Mod.Name).Disabled(manual)
+		ui.Checkbox(pick, "").Label(it.Mod.Name).Disabled(unselectable)
 		tile(id, fg, bg)
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).OnClick(func() {
-			if !manual {
+			if !unselectable {
 				pick.Set(!pick.Peek())
 			}
 		}).Children(func() {
@@ -437,23 +463,22 @@ func (a *desktop) modCard(it item, status string) {
 			})
 			return
 		}
-		if _, independent := standalone[id]; independent {
-			if a.local.Disabled[id] {
-				badge("已停用", amber, amberTint)
-			} else {
-				badge("已启用", green, greenTint)
-			}
-		} else {
-			switch status {
-			case "可更新":
-				badge(status, amber, amberTint)
-			case "已安装":
-				badge(status, green, greenTint)
-			default:
-				badge(status, s.Palette.TextMuted, rail)
-			}
+		switch {
+		case status == "可更新":
+			badge(status, amber, amberTint)
+		case a.local.Disabled[id]:
+			badge("已停用", amber, amberTint)
+		case installed && standalone[id].loader != "":
+			badge("已启用", green, greenTint)
+		case installed:
+			badge(status, green, greenTint)
+		default:
+			badge(status, s.Palette.TextMuted, rail)
 		}
-		if _, independent := standalone[id]; independent {
+		if id == trainerID && !installed {
+			a.button("获取补丁", a.openTrainer)
+			a.button("导入 ZIP", func() { a.action(localImport) })
+		} else if installed && standalone[id].loader != "" && status != "可更新" {
 			a.standaloneButton(id)
 		} else if status == "已安装" {
 			ui.Button("卸载").Style(s.Width(76)).Disabled(a.busy).OnClick(func() { a.action(uninstall, id) })
@@ -476,7 +501,13 @@ func (a *desktop) modCard(it item, status string) {
 					}
 				})
 			}
-			if it.Mod.Homepage != "" {
+			if id == trainerID {
+				m.Item("作者主页").OnClick(func() { mygo.Shell.OpenExternal(it.Mod.Homepage) })
+				m.Item("打开蓝奏云").OnClick(a.openTrainer)
+				m.Item("复制提取码 " + trainerCode).OnClick(func() { mygo.Clipboard.WriteText(trainerCode) })
+				m.Item("导入训练器 ZIP").OnClick(func() { a.action(localImport) })
+			}
+			if it.Mod.Homepage != "" && id != trainerID {
 				m.Item("模组主页").OnClick(func() { mygo.Shell.OpenExternal(it.Mod.Homepage) })
 			}
 			if it.Mod.Provider == "github" {
@@ -497,6 +528,12 @@ func (a *desktop) modCard(it item, status string) {
 		})
 	})
 }
+func (a *desktop) openTrainer() {
+	if err := mygo.Shell.OpenExternal(trainerDownload); err != nil {
+		a.notify(err.Error())
+	}
+}
+
 func main() {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return

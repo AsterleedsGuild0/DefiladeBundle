@@ -282,7 +282,7 @@ func TestLoaderFilter(t *testing.T) {
 	}
 	a.loaderFilter.Set(allLoaders)
 	tt.Frame()
-	if !tt.HasText("Low Tide") || !tt.HasText("全部  4") {
+	if !tt.HasText("Low Tide") || !tt.HasText("全部  6") || tt.HasText("游戏汉化补丁") || tt.HasText("单人训练器") {
 		t.Fatal("failed to restore all loaders")
 	}
 }
@@ -291,11 +291,11 @@ func TestNativeSelection(t *testing.T) {
 	a := newDesktop(defaultSettings())
 	tt := ui.NewTester(a.view, 1060, 720)
 	must(t, tt.Click("多人扩容"))
-	if !tt.HasText("已选 1 / 3") {
+	if !tt.HasText("已选 1 / 4") {
 		t.Fatal("wrong selection")
 	}
 	must(t, tt.Click("全选可见项"))
-	if !tt.HasText("已选 3 / 3") {
+	if !tt.HasText("已选 4 / 4") || !a.picks[zhID].Peek() || a.picks[trainerID].Peek() {
 		t.Fatal("select all")
 	}
 	for _, page := range pages[1:] {

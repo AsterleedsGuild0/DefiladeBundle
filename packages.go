@@ -53,7 +53,7 @@ func readPackages(ctx context.Context, src string) ([]bundle, error) {
 		tree = &z.Reader
 	}
 	files := map[string][]byte{}
-	var manifests, cores []string
+	var manifests, cores, loaders []string
 	left := int64(256 << 20)
 	count := 0
 	e = fs.WalkDir(tree, ".", func(p string, d fs.DirEntry, err error) error {
@@ -95,6 +95,8 @@ func readPackages(ctx context.Context, src string) ([]bundle, error) {
 		switch path.Base(p) {
 		case seDLL:
 			cores = append(cores, strings.TrimSuffix(p, seDLL))
+		case standalone[zhID].loader, standalone[trainerID].loader:
+			loaders = append(loaders, p)
 		case "mod.json", "plugin.json":
 			manifests = append(manifests, p)
 		}
@@ -104,6 +106,22 @@ func readPackages(ctx context.Context, src string) ([]bundle, error) {
 		return nil, e
 	}
 	var result []bundle
+	for _, name := range loaders {
+		for id, spec := range standalone {
+			if path.Base(name) != spec.loader {
+				continue
+			}
+			base := strings.TrimSuffix(name, spec.loader)
+			if _, ok := files[base+spec.dir+"/"+spec.entry]; !ok {
+				continue
+			}
+			b, err := standalonePackage(id, base, files)
+			if err != nil {
+				return nil, err
+			}
+			result = append(result, b)
+		}
+	}
 	for _, base := range cores {
 		core := bundle{id: seCore, component: component{Name: "DefiladeSE", Source: localSource}, files: map[string][]byte{}}
 		for p, data := range files {
@@ -130,7 +148,7 @@ func readPackages(ctx context.Context, src string) ([]bundle, error) {
 		result = append(result, b)
 	}
 	if len(result) == 0 {
-		return nil, errors.New("未发现 DefiladeSE、mod.json 或 plugin.json")
+		return nil, errors.New("未发现完整的汉化、单人训练器、DefiladeSE 或插件安装包")
 	}
 	return result, nil
 }
@@ -260,7 +278,7 @@ func sourcePackage(ctx context.Context, file string, m mod, tag string) (bundle,
 	}
 	for _, b := range bs {
 		if b.id == m.ID && b.Version == tag && !isCore(b.id) {
-			if !isSE(m.ID) {
+			if framework(m.ID) == coreID {
 				// Online DFL releases must keep their published directory layout.
 				if !b.canonical {
 					return bundle{}, errors.New("DFL 压缩包目录无效")

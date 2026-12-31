@@ -36,8 +36,11 @@ func framework(id string) string {
 	return coreID
 }
 func frameworkName(id string) string {
-	if _, ok := standalone[id]; ok {
-		return standaloneLabel
+	switch id {
+	case zhID:
+		return "汉化 · hid.dll"
+	case trainerID:
+		return "训练器 · avrt.dll"
 	}
 	if isSE(id) {
 		return "DefiladeSE"
@@ -278,7 +281,7 @@ func (p *plan) installPackages(bs []bundle) error {
 		}
 		seen[b.id] = true
 		old, installed := p.old.Components[b.id]
-		if installed && old.Source != b.Source && old.Source != adoptedSource {
+		if installed && old.Source != b.Source && old.Source != adoptedSource && b.id != zhID {
 			return fmt.Errorf("%s 来源冲突，请先卸载", b.Name)
 		}
 		if installed && newer(old.Version, b.Version) {

@@ -59,7 +59,7 @@ func allowed(id, p string) bool {
 		return false
 	}
 	if spec, ok := standalone[id]; ok {
-		return spec.allows(p)
+		return spec.allows(p) || p == spec.config()
 	}
 	if id == seCore {
 		return p == seDLL || strings.HasPrefix(p, seDir+"core/") || strings.HasPrefix(p, seDir+"ui/")
@@ -77,7 +77,7 @@ func allowed(id, p string) bool {
 	return validID(id) && (strings.HasPrefix(p, "dfl/plugins/"+id+"/") || p == teamsConfig && id == "dynamic_teams" || p == report && id == "battle_reports")
 }
 func managedDir(d string) bool {
-	if d == "mods" || d == "dfl" || d == "dfl/plugins" {
+	if d == "mods" || d == "dfl" || d == "dfl/plugins" || d == "defilade_zh" || d == "defilade_zh/fonts" || d == "defilade_zh/licenses" {
 		return true
 	}
 	s := strings.Split(d, "/")
@@ -106,7 +106,7 @@ func readStateAt(root, dir string) (state, error) {
 		return state{}, errors.New("安装记录损坏或目录已变更")
 	}
 	for name, f := range s.Files {
-		if spec, ok := standalone[f.ID]; ok && (s.Components[f.ID].Version == "" || f.Original != "" || name == spec.loader && f.Hash != spec.hash) {
+		if spec, ok := standalone[f.ID]; ok && (s.Components[f.ID].Version == "" || name == spec.config() || f.Original != "" || name == spec.loader && f.Hash != spec.hash) {
 			return state{}, fmt.Errorf("独立 MOD 文件记录无效：%s", name)
 		}
 		if !allowed(f.ID, name) || !validHash(f.Hash) || f.Original != "" && !validHash(f.Original) {

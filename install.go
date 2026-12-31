@@ -84,6 +84,15 @@ func (p *plan) put(id string, c component, files map[string][]byte, fix bool) er
 		if e != nil {
 			return e
 		}
+		// Seed defaults once, without claiming the player's configuration.
+		if spec, ok := standalone[id]; ok && name == spec.config() {
+			if now != "" {
+				p.kept = append(p.kept, name)
+			} else if e := p.change(name, owned{ID: id}, "", digest(data), data); e != nil {
+				return e
+			}
+			continue
+		}
 		old, tracked := p.next.Files[name]
 		if tracked && old.ID != id {
 			return fmt.Errorf("所有权冲突：%s", name)
@@ -110,10 +119,10 @@ func (p *plan) put(id string, c component, files map[string][]byte, fix bool) er
 			old = owned{ID: id, Original: now}
 		}
 		old.Hash = digest(data)
-		if id == seCore || name == dll && p.next.Disabled[id] {
+		if id == seCore || name == standalone[id].loader || name == dll && p.next.Disabled[id] {
 			p.originals[old.Hash] = data
 		}
-		if (name == dll || name == seDLL) && p.next.Disabled[id] {
+		if (name == dll || name == seDLL || name == standalone[id].loader) && p.next.Disabled[id] {
 			if now != old.Original {
 				return fmt.Errorf("已停用的加载器原件已变化：%s", name)
 			}
@@ -305,8 +314,8 @@ func (n *network) build(ctx context.Context, s state, action string, ids []strin
 	if action == restoreRiptide {
 		return p, p.restoreRiptideMods(ctx)
 	}
-	if action == install && slices.ContainsFunc(ids, func(id string) bool { return standalone[id].loader != "" }) {
-		ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return standalone[id].loader != "" })
+	if action == install && slices.Contains(ids, trainerID) {
+		ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return id == trainerID })
 		if len(ids) == 0 {
 			return p, nil
 		}
@@ -346,7 +355,7 @@ func (n *network) build(ctx context.Context, s state, action string, ids []strin
 			if isCore(id) {
 				continue
 			}
-			if s.Components[id].Source == localSource {
+			if s.Components[id].Source == localSource && id != zhID {
 				continue
 			}
 			it, ok := items[id]
@@ -357,7 +366,7 @@ func (n *network) build(ctx context.Context, s state, action string, ids []strin
 				return nil, fmt.Errorf("%s 暂不可安装：%s", rawID(id), it.Err)
 			}
 			if old, installed := s.Components[id]; installed {
-				if old.Source != it.Mod.Source && old.Source != adoptedSource {
+				if old.Source != it.Mod.Source && old.Source != adoptedSource && id != zhID {
 					return nil, fmt.Errorf("%s 来源冲突，请先卸载", rawID(id))
 				}
 				if !it.upgrade(old, s.Details[id]) {
