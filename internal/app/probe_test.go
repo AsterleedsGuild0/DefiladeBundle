@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/http/httptrace"
 	"strings"
 	"testing"
@@ -247,7 +248,32 @@ func TestProbeSampleDisplay(t *testing.T) {
 	}
 }
 
+func TestConnectionProxyAuth(t *testing.T) {
+	p := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Proxy-Authenticate", `Basic realm="private-value"`)
+		http.Error(w, "private-value", http.StatusProxyAuthRequired)
+	}))
+	defer p.Close()
+	cfg := defaultSettings()
+	cfg.Mode, cfg.Proxy, cfg.Token = transport.Custom, p.URL, "github_pat_private"
+	n, err := connect(cfg, nil)
+	must(t, err)
+	defer n.client.CloseIdleConnections()
+	report := n.checkConnection(t.Context())
+	for _, text := range []string{report.anonymous, report.token} {
+		if !strings.Contains(text, "HTTP 407：代理认证失败") || strings.Contains(text, "private") || strings.Contains(text, "令牌认证失败") {
+			t.Fatalf("wrong proxy diagnosis: %s", text)
+		}
+	}
+}
+
 func TestProbeSafeReasons(t *testing.T) {
+	for _, cause := range []error{transport.ErrSOCKSAuth, transport.ErrHTTPProxyAuth} {
+		got := probeReason(probeError(fmt.Errorf("private-value: %w", cause)))
+		if !strings.Contains(got, "代理认证失败") || strings.Contains(got, "private-value") {
+			t.Fatalf("unsafe or missing proxy diagnosis: %s", got)
+		}
+	}
 	if got := probeReason(probeError(fmt.Errorf("private-value: %w: %w", errProxyTLS, io.EOF))); !strings.Contains(got, "TLS") || strings.Contains(got, "private-value") {
 		t.Fatal(got)
 	}

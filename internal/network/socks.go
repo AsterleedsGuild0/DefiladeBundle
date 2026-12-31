@@ -7,11 +7,33 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"strings"
 	"time"
 )
 
 // DialTLSContext failures happen before net/http emits its TLS trace events.
 var ErrSOCKSHandshakeEOF = errors.New("TLS handshake closed early over SOCKS5")
+
+var ErrSOCKSAuth = errors.New("SOCKS5 代理认证失败，请检查代理认证方式、用户名和密码")
+
+func socksDialError(err error) error {
+	// x/net/internal/socks exposes no typed auth errors. Match only its
+	// local cause, never the formatted proxy address or target hostname.
+	op, ok := err.(*net.OpError)
+	if !ok {
+		return err
+	}
+	reason := op.Err.Error()
+	switch reason {
+	case "no acceptable authentication methods", "username/password authentication failed",
+		"invalid username/password", "invalid username/password version":
+		return &permanentDialError{ErrSOCKSAuth}
+	}
+	if strings.HasPrefix(reason, "unsupported authentication method ") {
+		return &permanentDialError{ErrSOCKSAuth}
+	}
+	return err
+}
 
 type localSOCKS struct {
 	dial    func(context.Context, string, string) (net.Conn, error)

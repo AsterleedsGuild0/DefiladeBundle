@@ -129,6 +129,10 @@ func probeError(err error) string {
 		return "域名解析失败"
 	case errors.As(err, &cert):
 		return "TLS 证书验证失败"
+	case errors.Is(err, transport.ErrHTTPProxyAuth):
+		return transport.ErrHTTPProxyAuth.Error()
+	case errors.Is(err, transport.ErrSOCKSAuth):
+		return transport.ErrSOCKSAuth.Error()
 	case errors.Is(err, errProxyTLS):
 		return errProxyTLS.Error()
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
@@ -153,6 +157,7 @@ func probeReason(reason string) string {
 	}
 	switch reason {
 	case "已取消", "请求超时", "域名解析失败", "TLS 证书验证失败", "连接提前关闭（EOF）", "版本信息格式错误",
+		transport.ErrSOCKSAuth.Error(),
 		"官方 API 不可用", fallbackUnavailable, "暂无兼容附件", "缺少可信 SHA256", "版本列表过长", "元数据响应异常", "文件过大", badHash.Error():
 		return reason
 	}
@@ -163,6 +168,8 @@ func probeReason(reason string) string {
 		switch {
 		case status == "HTTP 401":
 			return status + "：认证失败"
+		case status == "HTTP 407":
+			return transport.ErrHTTPProxyAuth.Error()
 		case strings.Contains(reason, "配额已用尽"):
 			return status + "：API 配额已用尽"
 		case strings.Contains(reason, "次级限流"):
