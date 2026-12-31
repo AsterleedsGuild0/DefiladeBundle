@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	platform "github.com/AsterleedsGuild0/DefiladeBundle/internal/game"
+	transport "github.com/AsterleedsGuild0/DefiladeBundle/internal/network"
 	"github.com/AsterleedsGuild0/DefiladeBundle/internal/storage"
 	"io"
 	"net/http"
@@ -137,7 +138,7 @@ func TestGitHubQuota(t *testing.T) {
 	if calls != 1 || len(n.notices()) != 1 || !strings.Contains(n.notices()[0], "仅部分项目") {
 		t.Fatal(calls, n.notices())
 	}
-	if res := n.measure(t.Context(), false); res["api"].Err == "" {
+	if res := n.measure(t.Context(), transport.Only); res["api"].Err == "" {
 		t.Fatal("API reported reachable without quota")
 	}
 }

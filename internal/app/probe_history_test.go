@@ -9,6 +9,7 @@ import (
 	"github.com/AsterleedsGuild0/DefiladeBundle/internal/storage"
 	widgets "github.com/AsterleedsGuild0/DefiladeBundle/internal/ui"
 	"github.com/egoist/mygo/ui"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -119,6 +120,95 @@ func TestProbeSettingsHistory(t *testing.T) {
 	}
 }
 
+func TestProbeSingleRouteHistory(t *testing.T) {
+	const mirror = "github_pat_private\nhttps://private-value@mirror.invalid"
+	for _, legacy := range []time.Time{{}, time.Date(2025, 12, 31, 23, 58, 7, 0, time.UTC)} {
+		t.Run(legacy.String(), func(t *testing.T) {
+			n := fakeNetwork(t, "", func(*http.Request) (int, http.Header, string) {
+				return 503, nil, ""
+			})
+			n.cfg.Mirrors = []transport.Endpoint{
+				{Name: "A", Raw: true, Address: "https://a.invalid/"},
+				{Name: mirror, Raw: true, Address: "https://mirror.invalid/"},
+			}
+			n.cfg.TimingsAt = legacy
+			n.cfg.Timings = map[string]transport.Measurement{
+				"api":                   {MS: 23},
+				transport.Only + "/raw": {Err: "域名解析失败"},
+				"A/raw":                 {MS: 42},
+				mirror + "/raw":         {Err: "请求超时"},
+				mirror + "/release":     {Err: "官方 API 不可用"},
+			}
+			original := maps.Clone(n.cfg.Timings)
+			a := newDesktop(n.cfg)
+			a.probeQuota = "GitHub API（匿名）剩余 1/60"
+			apply, _, err := a.measureRoutes(t.Context(), n, mirror)
+			must(t, err)
+			apply()
+			var saved transport.Settings
+			must(t, storage.LoadJSON(configFile(), &saved))
+			if !maps.Equal(n.cfg.Timings, original) || saved.Strategy != n.cfg.Strategy {
+				t.Fatal("a single probe mutated the previous snapshot or switched routes")
+			}
+			if _, ok := saved.Timings[mirror+"/release"]; ok {
+				t.Fatal("retesting a Raw-only mirror kept an unsupported release failure")
+			}
+			raw := saved.Timings[mirror+"/raw"]
+			if raw.Err != "HTTP 503" || raw.At.IsZero() || !raw.At.Equal(saved.TimingsAt) {
+				t.Fatalf("missing latest mirror result: %+v", raw)
+			}
+			for _, key := range []string{"api", transport.Only + "/raw", "A/raw"} {
+				v := saved.Timings[key]
+				if v.MS != original[key].MS || v.Err != original[key].Err || !v.At.Equal(legacy) {
+					t.Fatalf("mirror probe changed %s history: %+v", key, v)
+				}
+			}
+			if a.probeQuota != "GitHub API（匿名）剩余 1/60" {
+				t.Fatal("mirror probe replaced official API quota history")
+			}
+			for _, msg := range []string{a.status.Peek(), a.activity.Peek()[0].Message} {
+				if !strings.Contains(msg, "镜像 2 · Raw：HTTP 503") || !strings.Contains(msg, "成功 0 项，失败 1 项") || strings.Contains(msg, "private") {
+					t.Fatalf("unsafe or mixed probe summary: %q", msg)
+				}
+			}
+
+			apply, _, err = a.measureRoutes(t.Context(), n, transport.Only)
+			must(t, err)
+			apply()
+			var after transport.Settings
+			must(t, storage.LoadJSON(configFile(), &after))
+			if after.Timings[mirror+"/raw"] != raw || !after.Timings["A/raw"].At.Equal(legacy) {
+				t.Fatal("official probe relabeled previous mirror timestamps")
+			}
+			api := after.Timings["api"]
+			if api.Err == "" || !api.At.Equal(after.TimingsAt) || !strings.Contains(a.probeQuota, "HTTP 503") {
+				t.Fatal("official probe did not replace the old API result and quota")
+			}
+		})
+	}
+}
+
+func TestProbeHistoryNotPublished(t *testing.T) {
+	n := fakeNetwork(t, "", func(*http.Request) (int, http.Header, string) {
+		return 503, nil, ""
+	})
+	n.cfg.Timings = map[string]transport.Measurement{"api": {MS: 23}}
+	a := newDesktop(n.cfg)
+	a.probeQuota = "GitHub API（匿名）剩余 1/60"
+	apply, _, err := a.measureRoutes(t.Context(), n, "missing")
+	if err == nil || apply != nil {
+		t.Fatal("unknown route should not publish measurements")
+	}
+	must(t, storage.SaveJSON(configFile(), a.cfg))
+	apply, _, err = a.measureRoutes(t.Context(), n, transport.Only)
+	must(t, err)
+	platform.DataDir = configFile() // A file cannot serve as the settings directory.
+	apply()
+	if len(a.cfg.Timings) != 1 || a.cfg.Timings["api"].MS != 23 || !a.cfg.TimingsAt.IsZero() || a.probeQuota != "GitHub API（匿名）剩余 1/60" {
+		t.Fatal("failed save replaced previous API measurements")
+	}
+}
+
 func TestProbeCompletionTime(t *testing.T) {
 	for _, tc := range []struct {
 		level  string
@@ -131,9 +221,10 @@ func TestProbeCompletionTime(t *testing.T) {
 				}
 				return 503, nil, ""
 			})
+			n.cfg.Timings = map[string]transport.Measurement{"old/raw": {MS: 23}}
 			a := newDesktop(n.cfg)
 			started := time.Now()
-			apply, _, err := a.measureRoutes(t.Context(), n)
+			apply, _, err := a.measureRoutes(t.Context(), n, "")
 			finished := time.Now()
 			must(t, err)
 			apply()
@@ -143,9 +234,18 @@ func TestProbeCompletionTime(t *testing.T) {
 				t.Fatalf("unexpected probe result %s at %v", level, saved.TimingsAt)
 			}
 
+			if _, ok := saved.Timings["old/raw"]; ok {
+				t.Fatal("full probe kept a removed mirror")
+			}
+			for key, v := range saved.Timings {
+				if !v.At.Equal(saved.TimingsAt) {
+					t.Fatalf("incorrect completion time for %s: %v", key, v.At)
+				}
+			}
+
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
-			apply, _, err = a.measureRoutes(ctx, n)
+			apply, _, err = a.measureRoutes(ctx, n, "")
 			if !errors.Is(err, context.Canceled) || apply != nil {
 				t.Fatal("cancelled probe should not publish partial measurements")
 			}

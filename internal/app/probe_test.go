@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"fmt"
+	resources "github.com/AsterleedsGuild0/DefiladeBundle/internal/catalog"
 	transport "github.com/AsterleedsGuild0/DefiladeBundle/internal/network"
 	"github.com/AsterleedsGuild0/DefiladeBundle/internal/storage"
 	widgets "github.com/AsterleedsGuild0/DefiladeBundle/internal/ui"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +26,96 @@ func (s rawHandshakeEOF) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	httptrace.ContextClientTrace(req.Context()).TLSHandshakeStart()
 	return nil, io.EOF
+}
+
+func TestMeasureTargets(t *testing.T) {
+	const body = "zip"
+	m := official[0]
+	name := strings.ReplaceAll(m.Archive, "{tag}", "v1.2.3")
+	api := releasesURL(m.Repo, 1)
+	base := "https://github.com/" + m.Repo + "/releases/download/v1.2.3/"
+	asset, sums := base+name, base+"SHA256SUMS.txt"
+	data, err := json.Marshal([]release{{Tag: "v1.2.3", Assets: []artifact{
+		{Name: name, URL: asset, Size: int64(len(body))},
+		{Name: "SHA256SUMS.txt", URL: sums},
+	}}})
+	must(t, err)
+	d, err := parseLoader(resources.Baseline)
+	must(t, err)
+	raw := "https://raw.githubusercontent.com/" + loaderRepo + "/" + d.Commit + "/packages/core/files/dfl/RELEASE"
+	const files, source, both = "https://files.invalid/", "https://source.invalid/", "https://both.invalid/"
+	for _, tc := range []struct {
+		name, route string
+		requests    []string
+		keys        []string
+	}{
+		{"all", "", []string{api, sums, asset, raw, files + asset, source + raw, both + asset, both + raw},
+			[]string{"api", transport.Only + "/release", transport.Only + "/raw", "files/release", "source/raw", "both/release", "both/raw"}},
+		{"official", transport.Only, []string{api, sums, asset, raw}, []string{"api", transport.Only + "/release", transport.Only + "/raw"}},
+		{"release", "files", []string{api, sums, files + asset}, []string{"files/release"}},
+		{"raw", "source", []string{source + raw}, []string{"source/raw"}},
+		{"both", "both", []string{api, sums, both + asset, both + raw}, []string{"both/release", "both/raw"}},
+		{"wrong case", "Both", nil, nil},
+		{"address", files, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests []string
+			n := fakeNetwork(t, "github_pat_good", func(r *http.Request) (int, http.Header, string) {
+				addr := r.URL.String()
+				requests = append(requests, addr)
+				auth := r.Header.Get("Authorization")
+				if addr == api {
+					if auth != "Bearer github_pat_good" {
+						t.Fatal("missing official API token")
+					}
+					return 200, nil, string(data)
+				}
+				if auth != "" {
+					t.Fatalf("token sent outside official API: %s", addr)
+				}
+				switch addr {
+				case sums:
+					return 200, nil, storage.Digest([]byte(body)) + "  " + name + "\n"
+				case asset, files + asset:
+					return 200, nil, body
+				case both + asset:
+					return 200, nil, "bad"
+				default:
+					return 503, nil, ""
+				}
+			})
+			n.cfg.Strategy = transport.Only
+			n.cfg.Mirrors = []transport.Endpoint{
+				{Name: "files", Address: files, Release: true},
+				{Name: "source", Address: source, Raw: true},
+				{Name: "both", Address: both, Release: true, Raw: true},
+			}
+			got := n.measure(t.Context(), tc.route)
+			if !slices.Equal(requests, tc.requests) {
+				t.Fatalf("requests %v, want %v", requests, tc.requests)
+			}
+			if len(got) != len(tc.keys) || tc.keys == nil && got != nil {
+				t.Fatalf("unexpected measurements: %+v", got)
+			}
+			for _, key := range tc.keys {
+				v := got[key]
+				switch {
+				case key == "both/release":
+					if v.Err != badHash.Error() || v.Bytes != 0 {
+						t.Fatalf("accepted corrupt sample: %+v", v)
+					}
+				case strings.HasSuffix(key, "/raw"):
+					if v.Err != "HTTP 503" {
+						t.Fatalf("%s: %+v", key, v)
+					}
+				default:
+					if v.MS == 0 || v.Err != "" {
+						t.Fatalf("%s: %+v", key, v)
+					}
+				}
+			}
+		})
+	}
 }
 
 func TestMeasureOfficialPartialFailure(t *testing.T) {
@@ -48,7 +140,7 @@ func TestMeasureOfficialPartialFailure(t *testing.T) {
 		return 404, nil, ""
 	})
 	n.cfg.Mirrors = []transport.Endpoint{{Name: "mirror", Address: "https://mirror.invalid/", Release: true}}
-	got := n.measure(t.Context(), false)
+	got := n.measure(t.Context(), transport.Only)
 	v := got[transport.Only+"/release"]
 	if got["api"].MS < 1 || v.MS < 1 || v.Bytes != int64(len(body)) || v.ElapsedNS <= 0 || got[transport.Only+"/raw"].Err != "HTTP 503" {
 		t.Fatalf("unexpected measurements: %+v", got)
@@ -60,7 +152,7 @@ func TestMeasureOfficialPartialFailure(t *testing.T) {
 	n.cfg.Mode, n.cfg.Proxy = transport.Custom, "socks5://127.0.0.1:1080"
 	n.client.Transport = rawHandshakeEOF{n.client.Transport}
 	a := newDesktop(n.cfg)
-	apply, _, err := a.measureRoutes(t.Context(), n)
+	apply, _, err := a.measureRoutes(t.Context(), n, transport.Only)
 	must(t, err)
 	apply()
 	for _, message := range []string{a.status.Peek(), a.activity.Peek()[0].Message} {
@@ -95,7 +187,7 @@ func TestMeasureReleaseFailure(t *testing.T) {
 				return 404, nil, ""
 			})
 			n.cfg.Mirrors = []transport.Endpoint{{Name: "mirror", Release: true}}
-			res := n.measure(t.Context(), true)
+			res := n.measure(t.Context(), "")
 			if api := res["api"]; (api.MS > 0 && api.Err == "") != (tc.status == 200) {
 				t.Fatal(api)
 			}
@@ -124,7 +216,7 @@ func TestProbeGitHubRefusalDetail(t *testing.T) {
 			return 200, quotaHeaders("54", "60", reset), `[]`
 		}
 	})
-	measurements := n.measure(t.Context(), false)
+	measurements := n.measure(t.Context(), transport.Only)
 	if measurements["api"].Err != "" || measurements["api"].MS == 0 {
 		t.Fatal("anonymous API response should still count as reachable")
 	}
@@ -172,7 +264,7 @@ func TestProbeNarrowWindow(t *testing.T) {
 	for _, scale := range []float32{1, 1.5, 2} {
 		tt.SetScale(scale)
 		right := float32(0)
-		for _, label := range []string{name, "1000 ms", "117.74 MiB/s", "123456789", "失败"} {
+		for _, label := range []string{name, "1000 ms", "117.74 MiB/s", "123456789", "失败", name + " 重新测速"} {
 			box, ok := tt.Find(label)
 			if !ok || box.W <= 0 || box.X < right || box.X+box.W > 940 {
 				t.Fatalf("scale %v: %s %v after %v", scale, label, box, right)
@@ -200,7 +292,7 @@ func TestMeasureQuotaFallbackSample(t *testing.T) {
 		}
 		return 404, nil, ""
 	})
-	got := n.measure(t.Context(), false)
+	got := n.measure(t.Context(), transport.Only)
 	if n.anonymousQuota.err == nil || probeReason(got["api"].Err) != n.anonymousQuota.err.summary() || got["api"].MS != 0 {
 		t.Fatalf("lost API limit or recovery time: %+v", got)
 	}

@@ -48,6 +48,7 @@ type desktop struct {
 	sourceInfo                        map[string]string
 	customSources                     map[string]sourceResult
 	managerRevision                   *ui.Signal[int]
+	probeRevision                     *ui.Signal[int]
 	probeQuota                        string
 	catalog                           *directory
 	cacheSize                         *ui.Signal[string]
@@ -70,6 +71,7 @@ func newDesktop(c transport.Settings) *desktop {
 	a.activity = ui.NewSignalFunc([]event(nil), nil)
 	a.sourceInfo = map[string]string{}
 	a.managerRevision = ui.NewSignal(0)
+	a.probeRevision = ui.NewSignal(0)
 	a.cacheSize = ui.NewSignal("计算中")
 	a.preview = ui.NewSignal[*confirmation](nil)
 	a.confirmUpdate = ui.NewSignal(false)

@@ -82,6 +82,7 @@ func (c Settings) Timeout() time.Duration {
 }
 
 type Measurement struct {
+	At        time.Time `json:",omitzero"`
 	MS        int64
 	Err       string
 	Bytes     int64 `json:",omitempty"`

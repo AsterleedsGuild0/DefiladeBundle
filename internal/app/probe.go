@@ -12,7 +12,99 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
+
+// Only legacy snapshots have a shared timestamp and no per-result times.
+// Once a single route has been retested, zero times still mean unknown.
+func legacyProbeTime(c transport.Settings) time.Time {
+	for _, v := range c.Timings {
+		if !v.At.IsZero() {
+			return time.Time{}
+		}
+	}
+	return c.TimingsAt
+}
+
+func (a *desktop) measureRoutes(ctx context.Context, n *network, route string) (func(), string, error) {
+	res := n.measure(ctx, route)
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
+	if len(res) == 0 {
+		return nil, "", errors.New("测速线路不存在或不可用")
+	}
+	completed := time.Now()
+	for key, v := range res {
+		v.At = completed
+		res[key] = v
+	}
+
+	label := "全部线路"
+	if route == transport.Only {
+		label = route
+	} else if route != "" {
+		for i, m := range n.cfg.Mirrors {
+			if m.Name == route {
+				label = probeMirrorLabel(route, i)
+				break
+			}
+		}
+	}
+	level, summary := probeSummary(res)
+	if rate, _ := res[transport.Only+"/release"].Sample(true); rate != "—" {
+		summary = "官方附件 " + rate + " · " + summary
+	}
+	if level != "成功" {
+		summary = probeFailureSummary(probeFailures(res, n.cfg.Mirrors)) + " · " + summary
+	}
+	if !strings.HasPrefix(summary, label+" · ") {
+		summary = label + " · " + summary
+	}
+	notices := n.notices()
+	if n.probeDetail != "" {
+		notices = append(notices, n.probeDetail)
+	}
+	_, measuredAPI := res["api"]
+	var quota string
+	if measuredAPI {
+		quota = strings.TrimSpace(strings.Join(notices, "\n") + "\n" + n.quotaText())
+	}
+	if len(notices) > 0 {
+		if level == "成功" {
+			level = "提示"
+		}
+		summary += "；" + strings.Join(notices, "；")
+	}
+
+	return func() {
+		c := a.cfg
+		if route != "" {
+			// Carry other rows into the fresh map only after summarizing this run.
+			legacy := legacyProbeTime(c)
+			release, raw := route+"/release", route+"/raw"
+			for key, v := range c.Timings {
+				if key == release || key == raw || measuredAPI && key == "api" {
+					continue
+				}
+				if v.At.IsZero() {
+					v.At = legacy
+				}
+				res[key] = v
+			}
+		}
+		c.Timings, c.TimingsAt = res, completed
+		if !a.save(c) {
+			a.record("线路测速", "失败", label+" · 测速结果保存失败，仍显示上次结果")
+			return
+		}
+		if measuredAPI {
+			a.probeQuota = quota
+		}
+		a.probeRevision.Set(a.probeRevision.Peek() + 1)
+		a.record("线路测速", level, summary)
+	}, "", nil
+}
 
 func probeSummary(results map[string]transport.Measurement) (level, summary string) {
 	good, failed := 0, 0
@@ -36,6 +128,13 @@ func probeSummary(results map[string]transport.Measurement) (level, summary stri
 
 // Mirror names also appear in single-line status and log messages.
 var probeMirrorName = regexp.MustCompile(`^[\pL\pM\pN ._()（）·-]+$`)
+
+func probeMirrorLabel(name string, index int) string {
+	if !probeMirrorName.MatchString(name) || githubCredential.MatchString(name) {
+		return fmt.Sprintf("镜像 %d", index+1)
+	}
+	return name
+}
 
 func probeFailures(results map[string]transport.Measurement, mirrors []transport.Endpoint) []string {
 	pending := make(map[string]string)
@@ -65,11 +164,7 @@ func probeFailures(results map[string]transport.Measurement, mirrors []transport
 		if len(pending) == 0 {
 			break
 		}
-		label := m.Name
-		if !probeMirrorName.MatchString(label) || githubCredential.MatchString(label) {
-			label = fmt.Sprintf("镜像 %d", i+1)
-		}
-		route(m.Name, label)
+		route(m.Name, probeMirrorLabel(m.Name, i))
 	}
 
 	// Saved keys may refer to removed mirrors or contain private URLs.

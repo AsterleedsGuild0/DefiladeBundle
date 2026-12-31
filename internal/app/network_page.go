@@ -11,8 +11,11 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"maps"
+	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -133,15 +136,15 @@ func (a *desktop) networkPage() {
 			return func() { result.Set(v) }, msg, err
 		})
 	}
-	save := func() bool {
+	save := func() {
 		c, ok := draft(form(), false)
 		if !ok {
-			return false
+			return
 		}
 		cl, e := transport.HTTPClient(c)
 		if e != nil {
 			a.notify(e.Error())
-			return false
+			return
 		}
 		cl.CloseIdleConnections()
 		changed := c.Password != a.cfg.Password || c.SecretKey() != a.cfg.SecretKey()
@@ -150,7 +153,7 @@ func (a *desktop) networkPage() {
 			c.ClearTimings()
 		}
 		if !a.save(c) {
-			return false
+			return
 		}
 		if c.Timings == nil {
 			a.probeQuota = ""
@@ -169,10 +172,9 @@ func (a *desktop) networkPage() {
 		}
 		if len(issues) > 0 {
 			a.notify(strings.Join(issues, "；"))
-			return false
+			return
 		}
 		a.notify("网络设置已保存")
-		return true
 	}
 	ui.Column().Style(widgets.Card).Children(func() {
 		widgets.Row(func() {
@@ -222,12 +224,15 @@ func (a *desktop) networkPage() {
 		widgets.Row(func() {
 			ui.Text("GitHub 下载线路").Style(widgets.Strong)
 			ui.Spacer()
-			ui.Select(strategy, options(a.cfg)).Style(s.Width(190))
+			ui.Dynamic(func() {
+				a.probeRevision.Get()
+				ui.Select(strategy, options(a.cfg)).Style(s.Width(190))
+			})
 		})
 		ui.Text(func() string {
 			switch strategy.Get() {
 			case transport.Only:
-				return "仅连接官方地址。测速不会访问第三方镜像。"
+				return "下载仅使用 GitHub 官方。手动测速访问第三方镜像前会请你确认。"
 			case transport.First:
 				return "官方失败时按列表顺序尝试第三方镜像。"
 			case transport.Automatic:
@@ -258,61 +263,116 @@ func (a *desktop) networkPage() {
 		})
 		ui.Text("「测试连接」分别检查匿名访问和已填令牌，不保存设置。令牌只发给 api.github.com，保存时存入系统密钥库。").Style(widgets.Muted)
 		widgets.Row(func() {
-			ui.PrimaryButton("保存设置").Disabled(a.busy).OnClick(func() { save() })
-			a.button("保存并测速", func() {
-				if !save() {
-					return
-				}
-				a.run("线路测速", a.measureRoutes)
-			})
-			if a.cfg.Strategy != transport.Only {
-				a.button("刷新镜像列表", a.refreshMirrors)
-			}
+			ui.PrimaryButton("保存设置").Disabled(a.busy).OnClick(save)
 		})
 	})
+
+	confirm := ui.NewSignal(false)
+	var pending string
+	start := func(route string) {
+		a.run("线路测速", func(ctx context.Context, n *network) (func(), string, error) {
+			return a.measureRoutes(ctx, n, route)
+		})
+	}
+	request := func(route string) {
+		if route != transport.Only && len(a.cfg.Mirrors) > 0 &&
+			(routeName(a.cfg.Strategy) == transport.Only || strategy.Peek() == transport.Only) {
+			pending = route
+			confirm.Set(true)
+			return
+		}
+		start(route)
+	}
+	ui.AlertDialog(confirm, "允许访问第三方镜像测速？", func() string {
+		var hosts []string
+		for _, m := range a.cfg.Mirrors {
+			if pending == "" || m.Name == pending {
+				u, _ := url.Parse(m.Address)
+				hosts = append(hosts, u.Host)
+			}
+		}
+		return "本次测速将从以下镜像下载样本，不会更改下载线路。GitHub 令牌只发给 api.github.com。\n\n" + strings.Join(hosts, "、")
+	}, ui.AlertButton{Label: "取消"}, ui.AlertButton{Label: "继续测速", OnClick: func() { start(pending) }})
+	ui.Dynamic(func() {
+		a.probeRevision.Get()
+		a.probePanel(request)
+	})
+}
+
+func (a *desktop) probePanel(request func(string)) {
 	ui.Column().Style(widgets.Card).Children(func() {
 		timings := a.cfg.Timings
+		widgets.Row(func() {
+			ui.Text("线路测速").Style(widgets.Strong)
+			ui.Spacer()
+			a.button("刷新镜像列表", func() { a.run("更新镜像列表", a.refreshMirrors) })
+			ui.PrimaryButton("全部线路测速").Disabled(a.busy).OnClick(func() { request("") })
+		})
+		ui.Text("测速使用已保存的网络设置，不会切换下载线路。测速记录不会随更新检查自动刷新。").Style(widgets.Muted)
+		legacyTime := legacyProbeTime(a.cfg)
 		if len(timings) == 0 {
-			ui.Text("尚未测速").Style(widgets.Strong)
+			ui.Text("尚未测速").Style(widgets.Muted)
 		} else {
 			widgets.Row(func() {
 				if a.cfg.TimingsAt.IsZero() {
-					ui.Text("历史测速 · 时间未知").Style(widgets.Strong)
+					ui.Text("历史测速 · 时间未知").Style(widgets.Muted)
 				} else {
-					ui.Text("上次测速 · " + a.cfg.TimingsAt.Local().Format(time.DateTime)).Style(widgets.Strong)
+					ui.Text("上次测速 · " + a.cfg.TimingsAt.Local().Format(time.DateTime)).Style(widgets.Muted)
 				}
 				ui.Spacer()
 				_, summary := probeSummary(timings)
-				ui.Text(summary).Style(widgets.Muted)
+				ui.Text("当前记录 · " + strings.TrimPrefix(summary, "测速完成 · ")).Style(widgets.Muted)
 			})
-			for _, reason := range probeFailures(timings, a.cfg.Mirrors) {
-				ui.Text("测速时 · "+reason).Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(widgets.Red), s.Background(widgets.RedTint), s.Padding(8, 10), s.Radius(7))
-			}
-			ui.Text("测速记录不会随更新检查自动刷新。点击「保存并测速」可重新测试。").Style(widgets.Muted)
 		}
-		ui.Text("官方 API · " + timings["api"].Latency(true)).Style(widgets.Strong)
+		api := timings["api"]
+		apiLabel := "官方 API · " + api.Latency(true)
+		if !api.At.IsZero() && !api.At.Equal(a.cfg.TimingsAt) {
+			apiLabel += " · " + api.At.Local().Format(time.DateTime)
+		}
+		ui.Text(apiLabel).Style(widgets.Strong)
 		if len(timings) > 0 && a.probeQuota != "" {
 			for line := range strings.SplitSeq(a.probeQuota, "\n") {
 				ui.Text("测速时 · " + historicalProbeText(line)).Style(widgets.Muted)
 			}
 		}
-		columns := func(total, rate, sample, raw string) {
-			ui.Text(total).Style(widgets.Muted, s.Width(85))
-			ui.Text(rate).Style(widgets.Muted, s.Width(112))
-			ui.Text(sample).Style(widgets.Muted, s.Width(102))
-			ui.Text(raw).Style(widgets.Muted, s.Width(82))
+		columns := func(total, rate, sample, raw, measured string) {
+			ui.Text(total).Style(widgets.Muted, s.Width(76))
+			ui.Text(rate).Style(widgets.Muted, s.Width(102))
+			ui.Text(sample).Style(widgets.Muted, s.Width(88))
+			ui.Text(raw).Style(widgets.Muted, s.Width(68))
+			ui.Text(measured).Style(widgets.Muted, s.Width(90))
 		}
 		widgets.Row(func() {
 			ui.Text("线路").Style(widgets.Strong, s.Basis(0), s.Grow(1))
-			columns("附件耗时", "平均下载速率", "样本（字节）", "Raw")
+			columns("附件耗时", "平均下载速率", "样本（字节）", "Raw", "测速时间")
+			ui.Text("操作").Style(widgets.Muted, s.Width(78), s.TextAlign(s.Center))
 		})
 		for _, m := range append([]transport.Endpoint{{Name: transport.Only, Raw: true, Release: true}}, a.cfg.Mirrors...) {
-			asset, raw := timings[m.Name+"/release"], timings[m.Name+"/raw"]
+			asset, hasAsset := timings[m.Name+"/release"]
+			raw, hasRaw := timings[m.Name+"/raw"]
+			label, measured := "测速", "—"
+			if hasAsset || hasRaw {
+				label, measured = "重新测速", "时间未知"
+				at := asset.At
+				if at.IsZero() {
+					at = raw.At
+				}
+				if at.IsZero() {
+					at = legacyTime
+				}
+				if !at.IsZero() {
+					measured = at.Local().Format("01-02 15:04")
+				}
+			}
 			widgets.Row(func() {
 				ui.Text(m.Name).Style(s.Basis(0), s.Grow(1), s.MinWidth(0), s.SingleLine(true)).Tooltip(m.Name + " " + m.Address)
 				rate, sample := asset.Sample(m.Release)
-				columns(asset.Latency(m.Release), rate, sample, raw.Latency(m.Raw))
+				columns(asset.Latency(m.Release), rate, sample, raw.Latency(m.Raw), measured)
+				ui.Button(label).Label(m.Name+" "+label).Disabled(a.busy).Style(widgets.Flat, s.Width(78), s.Padding(5, 4)).OnClick(func() { request(m.Name) })
 			})
+		}
+		for _, reason := range probeFailures(timings, a.cfg.Mirrors) {
+			ui.Text("测速时 · "+reason).Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(widgets.Red), s.Background(widgets.RedTint), s.Padding(8, 10), s.Radius(7))
 		}
 		ui.Text("速率按完整附件大小和总耗时计算，包含连接与校验时间。小文件测速仅供参考。").Style(widgets.Muted)
 		ui.Text("版本和校验值始终来自官方。镜像只传输可校验的文件。").Style(widgets.Muted)
@@ -326,63 +386,41 @@ func historicalProbeText(text string) string {
 	return probeRetry.ReplaceAllString(text, "")
 }
 
-func (a *desktop) measureRoutes(ctx context.Context, n *network) (func(), string, error) {
-	res := n.measure(ctx, routeName(n.cfg.Strategy) != transport.Only)
-	if ctx.Err() != nil {
-		return nil, "", ctx.Err()
+func (a *desktop) refreshMirrors(ctx context.Context, n *network) (func(), string, error) {
+	b, err := n.metadata(ctx, "https://raw.githubusercontent.com/"+project+"/main/internal/network/mirrors.json")
+	if err != nil {
+		return nil, "", err
 	}
-	completed := time.Now()
-	notices := n.notices()
-	if n.probeDetail != "" {
-		notices = append(notices, n.probeDetail)
+	list, err := transport.ParseMirrors(b)
+	if err != nil {
+		return nil, "", err
 	}
-	quota := strings.TrimSpace(strings.Join(notices, "\n") + "\n" + n.quotaText())
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
+	if err := storage.AtomicWrite(filepath.Join(platform.DataDir, "mirrors.json"), bytes.NewReader(b)); err != nil {
+		return nil, "", err
+	}
 	return func() {
 		c := a.cfg
-		c.Timings, c.TimingsAt = res, completed
-		if !a.save(c) {
-			a.record("线路测速", "失败", "测速结果保存失败，仍显示上次结果")
-			return
-		}
-		a.probeQuota = quota
-		a.invalidate()
-		level, summary := probeSummary(res)
-		if rate, _ := res[transport.Only+"/release"].Sample(true); rate != "—" {
-			summary = "官方附件 " + rate + " · " + summary
-		}
-		if level != "成功" {
-			summary = probeFailureSummary(probeFailures(res, c.Mirrors)) + " · " + summary
-		}
-		if len(notices) > 0 {
-			if level == "成功" {
-				level = "提示"
+		if !slices.Equal(list, c.Mirrors) {
+			c.Timings = maps.Clone(c.Timings)
+			for _, old := range c.Mirrors {
+				if !slices.Contains(list, old) {
+					delete(c.Timings, old.Name+"/release")
+					delete(c.Timings, old.Name+"/raw")
+				}
 			}
-			summary += "；" + strings.Join(notices, "；")
+			c.Mirrors = list
+			if len(c.Timings) == 0 {
+				c.ClearTimings()
+			}
+			if !a.save(c) {
+				a.record("更新镜像列表", "失败", "无法保存更新后的测速记录")
+				return
+			}
+			a.probeRevision.Set(a.probeRevision.Peek() + 1)
 		}
-		a.record("线路测速", level, summary)
+		a.record("更新镜像列表", "成功", "镜像列表已更新")
 	}, "", nil
-}
-
-func (a *desktop) refreshMirrors() {
-	a.run("更新镜像列表", func(ctx context.Context, n *network) (func(), string, error) {
-		b, e := n.metadata(ctx, "https://raw.githubusercontent.com/"+project+"/main/internal/network/mirrors.json")
-		if e != nil {
-			return nil, "", e
-		}
-		if _, e = transport.ParseMirrors(b); e != nil {
-			return nil, "", e
-		}
-		if e = storage.AtomicWrite(filepath.Join(platform.DataDir, "mirrors.json"), bytes.NewReader(b)); e != nil {
-			return nil, "", e
-		}
-		return func() {
-			c := a.cfg
-			normalize(&c)
-			c.ClearTimings()
-			if a.save(c) {
-				a.probeQuota = ""
-				a.invalidate()
-			}
-		}, "镜像列表已更新", nil
-	})
 }

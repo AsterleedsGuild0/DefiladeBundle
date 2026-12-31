@@ -35,7 +35,7 @@ func TestTokenSettings(t *testing.T) {
 		if !tt.HasText(tc.message) || !tt.HasExactText("创建细粒度令牌") || tt.HasText("private") {
 			t.Fatal("missing inline replacement guidance or exposed value")
 		}
-		for _, button := range []string{"保存设置", "保存并测速", "验证令牌"} {
+		for _, button := range []string{"保存设置", "验证令牌"} {
 			must(t, tt.Click(button))
 			if a.busy.Peek() || !strings.Contains(a.status.Peek(), tc.message) || !strings.Contains(a.status.Peek(), "创建细粒度令牌") {
 				t.Fatalf("%s did not reject unsupported credential: %s", button, a.status.Peek())

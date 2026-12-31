@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	transport "github.com/AsterleedsGuild0/DefiladeBundle/internal/network"
 	"github.com/AsterleedsGuild0/DefiladeBundle/internal/storage"
 	"net/http"
 	"slices"
@@ -146,7 +147,7 @@ func TestProbeFallbackKeepsDetailsOutOfTimings(t *testing.T) {
 		}
 		return 404, nil, `{"message":"Anonymous lookup failed"}`
 	})
-	results := n.measure(t.Context(), false)
+	results := n.measure(t.Context(), transport.Only)
 	b, err := json.Marshal(results)
 	must(t, err)
 	if !strings.Contains(n.probeDetail, "Anonymous lookup failed") || strings.Contains(n.probeDetail, "Repository policy restriction") ||

@@ -69,11 +69,9 @@ func normalize(c *transport.Settings) {
 		c.NetworkVersion = 1
 	}
 	c.Mirrors, _ = transport.ParseMirrors(transport.BuiltinMirrors)
-	if c.Strategy != transport.Only {
-		if b, e := os.ReadFile(filepath.Join(platform.DataDir, "mirrors.json")); e == nil {
-			if list, e := transport.ParseMirrors(b); e == nil {
-				c.Mirrors = list
-			}
+	if b, e := os.ReadFile(filepath.Join(platform.DataDir, "mirrors.json")); e == nil {
+		if list, e := transport.ParseMirrors(b); e == nil {
+			c.Mirrors = list
 		}
 	}
 	if !slices.Contains(options(*c), c.Strategy) {
@@ -532,54 +530,74 @@ func (n *network) probe(ctx context.Context, m transport.Endpoint, a candidate, 
 	}
 	return result
 }
-func (n *network) measure(ctx context.Context, all bool) map[string]transport.Measurement {
+func (n *network) measure(ctx context.Context, route string) map[string]transport.Measurement {
+	// An empty route probes the origin first, then every configured mirror.
+	first := transport.Endpoint{Name: transport.Only, Raw: true, Release: true}
+	firstLabel := transport.Only
+	if route != "" && route != transport.Only {
+		i := slices.IndexFunc(n.cfg.Mirrors, func(m transport.Endpoint) bool { return m.Name == route })
+		if i < 0 {
+			return nil
+		}
+		first = n.cfg.Mirrors[i]
+		firstLabel = probeMirrorLabel(first.Name, i)
+	}
 	n.mu.Lock()
 	n.probeDetail = ""
 	n.mu.Unlock()
-	d, _ := parseLoader(resources.Baseline)
-	raw := candidate{URL: "https://raw.githubusercontent.com/" + loaderRepo + "/" + d.Commit + "/packages/core/files/dfl/RELEASE", Hash: d.Files["dfl/RELEASE"]}
-	start := time.Now()
-	best, apiErr := n.githubCandidate(ctx, official[0])
-	result := map[string]transport.Measurement{"api": {MS: max(1, time.Since(start).Milliseconds())}}
-	if apiErr != nil {
-		result["api"] = transport.Measurement{Err: probeError(apiErr)}
+	result := make(map[string]transport.Measurement)
+	var raw, asset candidate
+	if first.Raw {
+		d, _ := parseLoader(resources.Baseline)
+		raw = candidate{URL: "https://raw.githubusercontent.com/" + loaderRepo + "/" + d.Commit + "/packages/core/files/dfl/RELEASE", Hash: d.Files["dfl/RELEASE"]}
 	}
-	asset, err := n.prepareRelease(ctx, official[0], best, apiErr)
 	var unavailable transport.Measurement
-	if err != nil {
-		var q *quotaError
-		switch {
-		case errors.As(err, &q):
-			unavailable.Err = fallbackUnavailable
-		case apiErr != nil && !errors.As(apiErr, &q):
-			unavailable.Err = "官方 API 不可用"
-		default:
-			unavailable.Err = probeError(err)
+	if first.Release {
+		// Mirrors share the official sample and checksum, not an API timing.
+		start := time.Now()
+		best, apiErr := n.githubCandidate(ctx, official[0])
+		if first.Name == transport.Only {
+			if apiErr != nil {
+				result["api"] = transport.Measurement{Err: probeError(apiErr)}
+			} else {
+				result["api"] = transport.Measurement{MS: max(1, time.Since(start).Milliseconds())}
+			}
+		}
+		var err error
+		asset, err = n.prepareRelease(ctx, official[0], best, apiErr)
+		if err != nil {
+			var q *quotaError
+			switch {
+			case errors.As(err, &q):
+				unavailable.Err = fallbackUnavailable
+			case apiErr != nil && !errors.As(apiErr, &q):
+				unavailable.Err = "官方 API 不可用"
+			default:
+				unavailable.Err = probeError(err)
+			}
 		}
 	}
-	lines := []transport.Endpoint{{Name: transport.Only, Raw: true, Release: true}}
-	if all {
-		lines = append(lines, n.cfg.Mirrors...)
+	probe := func(m transport.Endpoint, label string) {
+		if m.Release && ctx.Err() == nil {
+			n.progress("测速 · "+label+" / release", -1)
+			v := unavailable
+			if v.Err == "" {
+				v = n.probe(ctx, m, asset, "release")
+			}
+			result[m.Name+"/release"] = v
+		}
+		if m.Raw && ctx.Err() == nil {
+			n.progress("测速 · "+label+" / raw", -1)
+			result[m.Name+"/raw"] = n.probe(ctx, m, raw, "raw")
+		}
 	}
-	for _, m := range lines {
-		for _, kind := range []string{"release", "raw"} {
+	probe(first, firstLabel)
+	if route == "" {
+		for i, m := range n.cfg.Mirrors {
 			if ctx.Err() != nil {
-				return result
+				break
 			}
-			if kind == "raw" && !m.Raw || kind == "release" && !m.Release {
-				continue
-			}
-			n.progress("测速 · "+m.Name+" / "+kind, -1)
-			file := raw
-			key := m.Name + "/" + kind
-			if kind == "release" {
-				if err != nil {
-					result[key] = unavailable
-					continue
-				}
-				file = asset
-			}
-			result[key] = n.probe(ctx, m, file, kind)
+			probe(m, probeMirrorLabel(m.Name, i))
 		}
 	}
 	return result
