@@ -55,6 +55,7 @@ type network struct {
 	progress  func(string, float64)
 	blocked   map[string]bool
 	quota     *quotaError
+	usage     apiUsage
 	badToken  bool
 }
 
@@ -187,6 +188,9 @@ func (n *network) get(ctx context.Context, addr string, headers http.Header) (*h
 			e = ue.Err
 		}
 		return nil, fmt.Errorf("%s：%w", req.URL.Hostname(), e)
+	}
+	if strings.HasPrefix(addr, githubAPI) {
+		n.observeQuota(r)
 	}
 	if r.StatusCode != 200 && r.StatusCode != 304 && r.StatusCode != 206 {
 		r.Body.Close()
@@ -381,26 +385,42 @@ func (n *network) transfer(ctx context.Context, addr, dst string, a candidate) e
 }
 
 type measurement struct {
-	MS  int64
-	Err string
+	MS        int64
+	Err       string
+	Bytes     int64 `json:",omitempty"`
+	ElapsedNS int64 `json:",omitempty"`
 }
 
-func (n *network) probe(ctx context.Context, m endpoint, a candidate) (int64, error) {
+func (n *network) probe(ctx context.Context, m endpoint, a candidate, kind string) measurement {
 	start := time.Now()
-	r, e := n.get(ctx, m.Address+a.URL, nil)
+	r, e := n.get(ctx, m.Address+a.URL, http.Header{"Accept-Encoding": {"identity"}})
 	if e != nil {
-		return 0, e
+		return measurement{Err: probeError(e)}
 	}
 	defer r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		return measurement{Err: fmt.Sprintf("HTTP %d", r.StatusCode)}
+	}
+	size := int64(limit)
+	if a.Size > 0 {
+		size = min(size, a.Size)
+	}
 	h := sha256.New()
-	count, e := io.Copy(h, io.LimitReader(r.Body, limit+1))
+	count, e := io.Copy(h, io.LimitReader(r.Body, size+1))
 	if e != nil {
-		return 0, e
+		return measurement{Err: probeError(e)}
 	}
-	if count > limit || !strings.EqualFold(fmt.Sprintf("%x", h.Sum(nil)), a.Hash) {
-		return 0, badHash
+	if count == 0 || count > size || a.Size > 0 && count != a.Size || !strings.EqualFold(fmt.Sprintf("%x", h.Sum(nil)), a.Hash) {
+		return measurement{Err: badHash.Error()}
 	}
-	return max(1, time.Since(start).Milliseconds()), nil
+	elapsed := time.Since(start)
+	result := measurement{MS: max(1, elapsed.Milliseconds())}
+	// Published checksums identify a release even when its size is unknown.
+	if kind == "release" {
+		result.Bytes = count
+		result.ElapsedNS = elapsed.Nanoseconds()
+	}
+	return result
 }
 func (n *network) measure(ctx context.Context, all bool) map[string]measurement {
 	d, _ := parseLoader(baseline)
@@ -411,7 +431,7 @@ func (n *network) measure(ctx context.Context, all bool) map[string]measurement 
 	if n.quota != nil {
 		result["api"] = measurement{Err: n.quota.Error()}
 	} else if err != nil {
-		result["api"] = measurement{Err: err.Error()}
+		result["api"] = measurement{Err: probeError(err)}
 	}
 	lines := []endpoint{{Name: only, Raw: true, Release: true}}
 	if all {
@@ -435,12 +455,7 @@ func (n *network) measure(ctx context.Context, all bool) map[string]measurement 
 				}
 				file = asset
 			}
-			ms, e := n.probe(ctx, m, file)
-			r := measurement{MS: ms}
-			if e != nil {
-				r.Err = e.Error()
-			}
-			result[key] = r
+			result[key] = n.probe(ctx, m, file, kind)
 		}
 	}
 	return result
