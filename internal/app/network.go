@@ -198,7 +198,7 @@ func (n *network) send(ctx context.Context, client *http.Client, req *http.Reque
 		if errors.Is(e, context.DeadlineExceeded) {
 			return nil, fmt.Errorf("%s：等待响应超时（%w），可在网络设置中增加请求超时", host, context.DeadlineExceeded)
 		}
-		if handshake.Load() && (errors.Is(e, io.EOF) || errors.Is(e, io.ErrUnexpectedEOF)) {
+		if errors.Is(e, transport.ErrSOCKSHandshakeEOF) || handshake.Load() && (errors.Is(e, io.EOF) || errors.Is(e, io.ErrUnexpectedEOF)) {
 			return nil, fmt.Errorf("%s：%w", host, errProxyTLS)
 		}
 		if errors.Is(e, context.Canceled) {

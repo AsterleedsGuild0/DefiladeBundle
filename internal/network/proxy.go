@@ -2,10 +2,12 @@ package network
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"golang.org/x/net/proxy"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"time"
 )
@@ -15,6 +17,12 @@ const Direct = "直连"
 const Custom = "自定义"
 
 func HTTPClient(c Settings) (*http.Client, error) {
+	return httpClient(c, net.DefaultResolver.LookupNetIP)
+}
+
+type lookupIP func(context.Context, string, string) ([]netip.Addr, error)
+
+func httpClient(c Settings, lookup lookupIP) (*http.Client, error) {
 	dial := &net.Dialer{Timeout: c.Timeout(), KeepAlive: 30 * time.Second}
 	tr := &http.Transport{DialContext: dial.DialContext, ResponseHeaderTimeout: c.Timeout(), TLSHandshakeTimeout: c.Timeout(), IdleConnTimeout: 30 * time.Second, MaxConnsPerHost: 3, ForceAttemptHTTP2: true}
 	switch c.Mode {
@@ -39,22 +47,16 @@ func HTTPClient(c Settings) (*http.Client, error) {
 			if e != nil {
 				return nil, e
 			}
-			tr.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-				if u.Scheme == "socks5" {
-					host, port, e := net.SplitHostPort(address)
-					if e != nil {
-						return nil, e
-					}
-					ips, e := net.DefaultResolver.LookupHost(ctx, host)
-					if e != nil {
-						return nil, e
-					}
-					if len(ips) == 0 {
-						return nil, errors.New("DNS 未返回地址")
-					}
-					address = net.JoinHostPort(ips[0], port)
+			socks := s.(proxy.ContextDialer)
+			tr.DialContext = socks.DialContext
+			if u.Scheme == "socks5" {
+				local := localSOCKS{dial: socks.DialContext, lookup: lookup, timeout: c.Timeout()}
+				tr.DialContext = local.dialContext
+				// Transport sets up ALPN before dialing. Clone its config per destination.
+				tr.TLSClientConfig = &tls.Config{}
+				tr.DialTLSContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+					return local.connect(ctx, network, address, tr.TLSClientConfig.Clone())
 				}
-				return s.(proxy.ContextDialer).DialContext(ctx, network, address)
 			}
 		default:
 			return nil, errors.New("代理仅支持 HTTP、HTTPS、SOCKS5、SOCKS5H")
