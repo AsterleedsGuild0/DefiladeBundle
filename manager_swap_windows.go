@@ -35,7 +35,7 @@ func (b managerBinary) move(from, to string) error {
 
 func managerLockBusy(err error) bool { return errors.Is(err, windows.ERROR_ALREADY_EXISTS) }
 
-// A just-exited executable or virus scanner can deny both reads and renames.
+// A just-exited executable or virus scanner can delay reads, renames and deletion.
 func retryManagerFile(fn func() error) error {
 	deadline := time.Now().Add(2 * time.Second)
 	for {
@@ -50,5 +50,6 @@ func retryManagerFile(fn func() error) error {
 func managerFileLocked(err error) bool {
 	return errors.Is(err, windows.ERROR_SHARING_VIOLATION) ||
 		errors.Is(err, windows.ERROR_LOCK_VIOLATION) ||
+		errors.Is(err, windows.ERROR_DIR_NOT_EMPTY) ||
 		errors.Is(err, windows.ERROR_ACCESS_DENIED)
 }

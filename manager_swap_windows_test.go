@@ -3,9 +3,28 @@ package main
 import (
 	"errors"
 	"golang.org/x/sys/windows"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestManagerCleanupTemporaryLock(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "helper.exe")
+	writeFile(t, dir, "helper.exe", "locked")
+	writeFile(t, dir, "previous", "recovery backup")
+	p, err := windows.UTF16PtrFromString(path)
+	must(t, err)
+	h, err := windows.CreateFile(p, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, 0, 0)
+	must(t, err)
+	time.AfterFunc(150*time.Millisecond, func() { windows.CloseHandle(h) })
+	removeUpdateFile(path)
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("helper left behind after lock released: %v", err)
+	}
+	expect(t, dir, "previous", "recovery backup")
+}
 
 func TestSwapManagerTemporaryLock(t *testing.T) {
 	f := newSwapFixture(t)

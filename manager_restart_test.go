@@ -185,7 +185,9 @@ func TestManagerProcessHandoff(t *testing.T) {
 			must(t, err)
 			for _, f := range files {
 				if strings.HasPrefix(f.Name(), updatePrefix) {
-					t.Fatalf("update staging left behind: %s", f.Name())
+					left, _ := os.ReadDir(filepath.Join(root, f.Name()))
+					log, _ := os.ReadFile(filepath.Join(root, "manager.log"))
+					t.Fatalf("update staging left behind: %s %v; helper: %s", f.Name(), left, log)
 				}
 			}
 		})

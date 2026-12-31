@@ -198,9 +198,9 @@ func applyManagerUpdate() error {
 		err = swapManager(target, next, previous, launch)
 	}
 	if err == nil {
-		os.Remove(previous)
+		removeUpdateFile(previous)
 	} else if h, e := hashFile(next); e == nil && h == os.Args[3] {
-		os.Remove(next)
+		removeUpdateFile(next)
 	}
 	return err
 }
@@ -230,14 +230,20 @@ func (a *desktop) managerRestarted() {
 	}
 }
 
-// The helper itself is locked on Windows until it exits. Remove only that
-// file and the empty directory, never an unrecovered backup.
+// On Windows the pipe can reach EOF before the OS releases the image.
+// Only unlink known files and the empty directory, never a recovery backup.
+func removeUpdateFile(path string) {
+	err := retryManagerFile(func() error { return os.Remove(path) })
+	if err != nil && !os.IsNotExist(err) {
+		logEvent("提示  更新管理器  未清理临时文件：" + err.Error())
+	}
+}
 func cleanUpdateHelper(name string) {
 	exe, err := os.Executable()
 	if err != nil || !strings.HasPrefix(name, updatePrefix) || !safePath(name) || filepath.Base(name) != name || !waitForExit() {
 		return
 	}
 	dir := filepath.Join(filepath.Dir(exe), name)
-	os.Remove(filepath.Join(dir, filepath.Base(exe)))
-	os.Remove(dir)
+	removeUpdateFile(filepath.Join(dir, filepath.Base(exe)))
+	removeUpdateFile(dir)
 }
