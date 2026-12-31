@@ -55,7 +55,7 @@ func (a *desktop) measureRoutes(ctx context.Context, n *network, route string) (
 	}
 	level, summary := probeSummary(res)
 	if asset := res[route+"/release"]; route != "" && asset.MS > 0 {
-		summary = "附件 " + asset.Latency(true) + " · 正文速率 " + asset.BodyRate() + " · " + summary
+		summary = "附件 " + asset.Latency(true) + " · 快测均速 " + asset.AverageRate() + " · " + summary
 	}
 	if level != "成功" {
 		summary = probeFailureSummary(probeFailures(res, n.cfg)) + " · " + summary
@@ -256,6 +256,7 @@ func probeReason(reason string) string {
 	switch reason {
 	case "已取消", "请求超时", "域名解析失败", "TLS 证书验证失败", "连接提前关闭（EOF）", "版本信息格式错误",
 		transport.ErrSOCKSAuth.Error(),
+		"附件响应编码异常", "附件格式与发布包不符", "附件分段范围不符",
 		"官方 API 不可用", fallbackUnavailable, "暂无兼容附件", "缺少可信 SHA256", "版本列表过长", "元数据响应异常", "文件过大", badHash.Error():
 		return reason
 	}

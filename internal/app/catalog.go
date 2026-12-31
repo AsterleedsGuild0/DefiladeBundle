@@ -19,7 +19,7 @@ import (
 	"strings"
 )
 
-const project = "AsterleedsGuild0/DefiladeBundle"
+const project = "AsterleedsGuild0/DefiladeModManager"
 const loaderRepo = "Tr-st-n/T-Defilade-Mods"
 const backupDLL = "libgodotsteam.beforedfl.dll"
 const marker = "dfl/ANY_VERSION"

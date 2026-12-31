@@ -18,6 +18,18 @@ func (v Measurement) Latency(enabled bool) string {
 	}
 }
 
+// AverageRate includes connection setup, redirects, transfer and verification.
+func (v Measurement) AverageRate() string {
+	if v.Err != "" || v.Bytes <= 0 || v.MS <= 0 {
+		return "—"
+	}
+	elapsed := time.Duration(v.ElapsedNS)
+	if elapsed <= 0 {
+		elapsed = time.Duration(v.MS) * time.Millisecond
+	}
+	return ByteSize(int64(float64(v.Bytes)/elapsed.Seconds())) + "/s"
+}
+
 // BodyRate excludes the first chunk: it can already be buffered when Read starts.
 func (v Measurement) BodyRate() string {
 	if v.Err != "" || v.MS <= 0 || v.Bytes <= 0 {

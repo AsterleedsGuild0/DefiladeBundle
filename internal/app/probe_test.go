@@ -264,14 +264,14 @@ func TestProbeNarrowWindow(t *testing.T) {
 	for _, scale := range []float32{1, 1.5, 2} {
 		tt.SetScale(scale)
 		right := float32(0)
-		for _, label := range []string{name, "1000 ms", "125 ms", "850 ms", "150.00 MiB/s", "失败", name + " 详情", name + " 重新测速"} {
+		for _, label := range []string{name, "1000 ms", "120.02 MiB/s", "未深测", name + " 详情", name + " 重新测速"} {
 			box, ok := tt.Find(label)
 			if !ok || box.W <= 0 || box.X < right || box.X+box.W > 940 {
 				t.Fatalf("scale %v: %s %v after %v", scale, label, box, right)
 			}
 			right = box.X + box.W
 		}
-		if !tt.HasText(name + " · Raw：请求超时") {
+		if !tt.HasText("125 ms") || !tt.HasText("失败") || !tt.HasText(name+" · Raw：请求超时") {
 			t.Fatal("missing route failure")
 		}
 	}
@@ -299,7 +299,7 @@ func TestMeasureQuotaFallbackSample(t *testing.T) {
 	if !strings.Contains(strings.Join(n.notices(), ""), "已改用发布页或本地缓存") {
 		t.Fatal(n.notices())
 	}
-	if sample := got[transport.Only+"/release"]; sample.Bytes != int64(len(body)) || sample.BodyRate() != "样本不足" {
+	if sample := got[transport.Only+"/release"]; sample.Bytes != int64(len(body)) || !strings.HasSuffix(sample.AverageRate(), "/s") {
 		t.Fatalf("missing verified fallback sample: %+v", got)
 	}
 }

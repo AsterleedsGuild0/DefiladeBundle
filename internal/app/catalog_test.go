@@ -45,9 +45,9 @@ func TestLoaderOfficialFallback(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			n := fakeNetwork(t, "", func(r *http.Request) (int, http.Header, string) {
 				switch r.URL.String() {
-				case "https://raw.githubusercontent.com/AsterleedsGuild0/DefiladeBundle/main/internal/catalog/dfl.json":
+				case "https://raw.githubusercontent.com/AsterleedsGuild0/DefiladeModManager/main/internal/catalog/dfl.json":
 					return tc.rawStatus, nil, string(raw)
-				case "https://api.github.com/repos/AsterleedsGuild0/DefiladeBundle/contents/internal/catalog/dfl.json?ref=main":
+				case "https://api.github.com/repos/AsterleedsGuild0/DefiladeModManager/contents/internal/catalog/dfl.json?ref=main":
 					if tc.apiStatus == 0 {
 						t.Fatal("spent API quota despite successful Raw response")
 					}

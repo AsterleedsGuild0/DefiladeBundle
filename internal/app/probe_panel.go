@@ -34,28 +34,58 @@ func phaseTime(ns int64) string {
 	if ns < int64(time.Millisecond) {
 		return "<1 ms"
 	}
-	return fmt.Sprintf("%d ms", time.Duration(ns).Round(time.Millisecond).Milliseconds())
+	return fmt.Sprintf("%d ms", time.Duration(ns).Milliseconds())
 }
 
-func probeColumns(total, first, body, rate, raw string) {
-	ui.Text(total).Style(widgets.Muted, s.Width(71))
-	ui.Text(first).Style(widgets.Muted, s.Width(70))
-	ui.Text(body).Style(widgets.Muted, s.Width(70))
-	ui.Text(rate).Style(widgets.Muted, s.Width(100))
-	ui.Text(raw).Style(widgets.Muted, s.Width(66))
+func probeColumns(total, first, quick, raw, deep, when, speed, success string) {
+	cell := func(top, bottom string, width float32) {
+		ui.Column().Style(s.Width(width), s.Gap(2)).Children(func() {
+			ui.Text(top).Style(s.FontSize(13), s.SingleLine(true))
+			ui.Text(bottom).Style(widgets.Muted, s.FontSize(12), s.SingleLine(true))
+		})
+	}
+	cell(total, first, 76)
+	cell(quick, raw, 98)
+	cell(deep, when, 98)
+	cell(speed, success, 98)
+}
+
+func deepCell(m transport.Measurement, enabled bool) (string, string) {
+	if !enabled {
+		return "—", "—"
+	}
+	if m.At.IsZero() {
+		return "未深测", "—"
+	}
+	when := m.At.Local().Format("01-02 15:04")
+	if m.Err != "" {
+		return "失败", when
+	}
+	return m.BodyRate(), when
 }
 
 func probeTable(c transport.Settings, request func(string), busy *ui.Signal[bool]) {
 	widgets.Row(func() {
 		ui.Text("线路").Style(widgets.Strong, s.Basis(0), s.Grow(1))
-		probeColumns("附件总耗时", "首字节", "正文接收", "正文速率", "Raw")
+		probeColumns("附件耗时", "首字节", "快测均速", "Raw 耗时", "深测速率", "深测时间", "实际均速", "24h 成功率")
 		ui.Text("操作").Style(widgets.Muted, s.Width(130), s.TextAlign(s.Center))
 	})
 	legacy := legacyProbeTime(c)
+	now := time.Now()
 	row := func(m transport.Endpoint, name, source string) {
 		official := m.Name == transport.Only || m.Name == transport.OfficialDirect
 		asset, hasAsset := c.Timings[m.Name+"/release"]
 		raw, hasRaw := c.Timings[m.Name+"/raw"]
+		deep, hasDeep := c.Deep[m.Name]
+		deepRate, deepAt := deepCell(deep, m.Release)
+		good, attempts, bps := downloadStats(c, m.Name, now)
+		rate, success := "—", "—"
+		if bps > 0 {
+			rate = transport.ByteSize(bps) + "/s"
+		}
+		if attempts > 0 {
+			success = fmt.Sprintf("%.0f%% (%d/%d)", float64(good)*100/float64(attempts), good, attempts)
+		}
 		label := "测速"
 		var measured string
 		if hasAsset || hasRaw {
@@ -79,7 +109,7 @@ func probeTable(c transport.Settings, request func(string), busy *ui.Signal[bool
 					ui.Text(measured).Style(widgets.Muted, s.FontSize(12), s.SingleLine(true))
 				}
 			})
-			probeColumns(asset.Latency(m.Release), phaseTime(asset.Phases.FirstByteNS), phaseTime(asset.Phases.ReadNS), asset.BodyRate(), raw.Latency(m.Raw))
+			probeColumns(asset.Latency(m.Release), phaseTime(asset.Phases.FirstByteNS), asset.AverageRate(), raw.Latency(m.Raw), deepRate, deepAt, rate, success)
 			ui.Button(func() string {
 				if open.Get() {
 					return "收起"
@@ -103,9 +133,16 @@ func probeTable(c transport.Settings, request func(string), busy *ui.Signal[bool
 				if asset.Phases != (transport.Phases{}) || raw.Phases != (transport.Phases{}) {
 					ui.Text("首字节含跳转和建连，用时不能相加。「—」表示未观测到该阶段。").Style(widgets.Muted, s.Width(s.Fill))
 				}
+				if hasDeep {
+					if deep.Err != "" {
+						ui.Text("深度测速 · "+historicalProbeText(probeReason(deep.Err))).Style(s.TextColor(widgets.Red), s.Width(s.Fill))
+					} else {
+						ui.Text(fmt.Sprintf("深度测速 · 已读 %s · 首块后 %d 字节 / %s · %s", transport.ByteSize(deep.Bytes), deep.Phases.BodyBytes, phaseTime(deep.Phases.BodyNS), deepRate)).Style(s.Width(s.Fill))
+					}
+				}
 				if v, ok := c.Downloads[m.Name]; ok {
-					ui.Text(fmt.Sprintf("最近一次实际下载 · %s · 本次接收 %s · 总耗时 %s · 正文速率 %s", v.At.Local().Format(time.DateTime), transport.ByteSize(v.Bytes), v.Latency(true), v.BodyRate())).Style(s.Width(s.Fill), s.TextColor(widgets.Green))
-				} else if !hasAsset && !hasRaw {
+					ui.Text(fmt.Sprintf("最近一次实际下载 · %s · 本次接收 %s · 总耗时 %s · 均速 %s", v.At.Local().Format(time.DateTime), transport.ByteSize(v.Bytes), v.Latency(true), v.AverageRate())).Style(s.Width(s.Fill), s.TextColor(widgets.Green))
+				} else if !hasAsset && !hasRaw && !hasDeep && attempts == 0 {
 					ui.Text("暂无记录。点击本行「测速」查看各阶段耗时。").Style(widgets.Muted)
 				}
 			})
@@ -138,10 +175,6 @@ func phaseDetails(kind string, v transport.Measurement) {
 	}
 	ui.Text(fmt.Sprintf("连接准备 %s（含 DNS %s、TLS %s） · 首字节 %s · 正文接收 %s", phaseTime(p.ConnNS), phaseTime(p.DNSNS), tls, phaseTime(p.FirstByteNS), phaseTime(p.ReadNS))).Style(widgets.Muted, s.Width(s.Fill))
 	if v.Bytes > 0 {
-		window := "一次读完，无法估算速率"
-		if p.BodyBytes > 0 {
-			window = fmt.Sprintf("首块后 %d 字节 / %s · 正文速率 %s", p.BodyBytes, phaseTime(p.BodyNS), v.BodyRate())
-		}
-		ui.Text(fmt.Sprintf("样本 %d 字节 · %s", v.Bytes, window)).Style(widgets.Muted, s.Width(s.Fill))
+		ui.Text(fmt.Sprintf("完整附件 %d 字节 · 总耗时 %s · 快测均速 %s", v.Bytes, v.Latency(true), v.AverageRate())).Style(widgets.Muted, s.Width(s.Fill))
 	}
 }

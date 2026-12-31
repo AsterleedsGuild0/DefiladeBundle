@@ -30,20 +30,23 @@ func TestDownloadObservationRelease(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		_, err := n.download(t.Context(), asset, "release")
 		must(t, err)
+		if a.cfg.Downloads[transport.Only].Bytes != 20 || len(a.cfg.History) != 0 {
+			t.Fatal("worker mutated live history")
+		}
+		if _, err := os.Stat(configFile()); !os.IsNotExist(err) {
+			t.Fatal("worker wrote settings")
+		}
+		a.cfg.Game = "changed during job"
+		a.mergeDownloads(n.takeDownloads())
 	})
-	if a.cfg.Downloads[transport.Only].Bytes != 20 {
-		t.Fatal("worker mutated live history")
-	}
-	if _, err := os.Stat(configFile()); !os.IsNotExist(err) {
-		t.Fatal("worker wrote settings")
-	}
-	a.cfg.Game = "changed during job"
-	a.mergeDownloads(n.takeDownloads())
 	var saved transport.Settings
 	must(t, storage.LoadJSON(configFile(), &saved))
 	m := saved.Downloads[transport.Only]
 	if m.At.IsZero() || m.Bytes != 3 || m.MS != 3200 || m.ElapsedNS != int64(3200*time.Millisecond) || m.Phases.BodyBytes != 2 || m.Phases.BodyNS != int64(1200*time.Millisecond) {
 		t.Fatalf("redirect and first read must count only toward total time: %+v", m)
+	}
+	if history := saved.History[transport.Only]; len(history) != 1 || history[0] != m {
+		t.Fatalf("missing verified release history: %+v", history)
 	}
 	if saved.Game != "changed during job" || saved.Timings[transport.Only+"/release"].MS != 17 || saved.Downloads["mirror"].Bytes != 30 || n.cfg.Downloads[transport.Only].Bytes != 20 {
 		t.Fatal("merge replaced current settings, ranking, another route or the job's snapshot")
@@ -83,8 +86,11 @@ func TestDownloadObservationResumeAndFallback(t *testing.T) {
 	_, err = n.download(t.Context(), asset, "release")
 	must(t, err)
 	results := n.takeDownloads()
-	if m := results["mirror"]; m.Bytes != 3 || m.Phases.BodyBytes != 0 || m.Phases.BodyNS != 0 || results[transport.Only].Bytes != 4 {
+	if m := results["mirror"].latest; m.Bytes != 3 || m.Phases.BodyBytes != 0 || m.Phases.BodyNS != 0 || results[transport.Only].latest.Bytes != 4 {
 		t.Fatalf("resume counted disk bytes or fallback used the wrong route: %+v", results)
+	}
+	if history := results["mirror"].history; len(history) != 2 || history[0].Bytes != 3 || history[1].Err != "下载失败" || history[1].Bytes != 0 {
+		t.Fatalf("missing failed mirror attempt: %+v", history)
 	}
 }
 
@@ -119,7 +125,11 @@ func TestDownloadObservationSegmented(t *testing.T) {
 		}}}
 		_, err := n.download(t.Context(), asset, "release")
 		must(t, err)
-		m := n.takeDownloads()[transport.Only]
+		row := n.takeDownloads()[transport.Only]
+		m := row.latest
+		if len(row.history) != 1 || row.history[0] != m {
+			t.Fatalf("segmented retry counted as separate attempts: %+v", row.history)
+		}
 		if m.Bytes != asset.Size || m.MS < 1200 || m.Phases.BodyBytes != asset.Size-2*(32<<10) || m.Phases.BodyNS != int64(14*time.Millisecond) {
 			t.Fatalf("range headers, EOF or first reads polluted body windows: %+v", m)
 		}
@@ -133,7 +143,6 @@ func TestDownloadObservationExclusions(t *testing.T) {
 	}{
 		{"external", "https://github.com.invalid/asset", "release", "abc", nil},
 		{"raw", observationURL, "raw", "abc", nil},
-		{"corrupt", observationURL, "release", "bad", badHash},
 		{"cancelled", observationURL, "release", "abc", context.Canceled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

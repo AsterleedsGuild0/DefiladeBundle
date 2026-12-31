@@ -5,6 +5,26 @@ import (
 	"time"
 )
 
+func TestAverageRateSingleRead(t *testing.T) {
+	// A complete HTTP/2 attachment can already be waiting on the first read.
+	v := Measurement{MS: 1207, Bytes: 28454, ElapsedNS: 1207881300, Phases: Phases{FirstByteNS: 1207881300}}
+	if v.AverageRate() != "23.0 KiB/s" || v.BodyRate() != "样本不足" {
+		t.Fatalf("whole file rate must not rely on body reads: %s / %s", v.AverageRate(), v.BodyRate())
+	}
+	v.Bytes, v.MS, v.ElapsedNS = 1024, 1, 1500000
+	if v.AverageRate() != "666.7 KiB/s" {
+		t.Fatal("rounded elapsed time distorted a short transfer")
+	}
+	v.ElapsedNS, v.MS = 0, 500
+	if v.AverageRate() != "2.0 KiB/s" {
+		t.Fatal("older record with only milliseconds lost its average")
+	}
+	v.Err = "HTTP 503"
+	if v.AverageRate() != "—" || (Measurement{Bytes: 1024}).AverageRate() != "—" {
+		t.Fatal("failed or untimed transfer returned a speed")
+	}
+}
+
 func TestBodyWindowExcludesFirstBlockAndEmptyReads(t *testing.T) {
 	var w BodyWindow
 	var start time.Time

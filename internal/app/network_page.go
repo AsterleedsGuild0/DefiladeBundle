@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	platform "github.com/AsterleedsGuild0/DefiladeBundle/internal/game"
 	transport "github.com/AsterleedsGuild0/DefiladeBundle/internal/network"
 	"github.com/AsterleedsGuild0/DefiladeBundle/internal/storage"
@@ -236,7 +237,7 @@ func (a *desktop) networkPage() {
 			case transport.First:
 				return "官方失败时按列表顺序尝试第三方镜像。"
 			case transport.Automatic:
-				return "根据测速结果优先使用耗时最短的线路，未测速时官方优先。"
+				return "根据快测耗时和近期实际下载表现选择线路，无记录时官方优先。"
 			}
 			return "优先使用所选镜像，不支持的资源或失败的请求回退到官方。"
 		}).Style(widgets.Muted)
@@ -288,21 +289,7 @@ func (a *desktop) probeControls(strategy *ui.Signal[string], start func(string))
 		start(route)
 	}
 	ui.AlertDialog(confirm, "确认测速范围", func() string {
-		var hosts []string
-		for _, m := range a.cfg.Mirrors {
-			if pending == "" || m.Name == pending {
-				u, _ := url.Parse(m.Address)
-				hosts = append(hosts, u.Host)
-			}
-		}
-		var scope string
-		if pending == "" && proxyEnabled(a.cfg) {
-			scope = "本次包含 GitHub 直连，直连不使用管理器代理和令牌，可能暴露出口 IP。\n"
-		}
-		if len(hosts) > 0 {
-			scope += "第三方镜像：" + strings.Join(hosts, "、") + "。\n"
-		}
-		return scope + "不会更改下载线路，镜像不会收到 GitHub 令牌。"
+		return probeScope(a.cfg, pending, false)
 	}, ui.AlertButton{Label: "取消"}, ui.AlertButton{Label: "继续测速", OnClick: func() { start(pending) }})
 	ui.Dynamic(func() {
 		a.probeRevision.Get()
@@ -310,32 +297,61 @@ func (a *desktop) probeControls(strategy *ui.Signal[string], start func(string))
 	})
 }
 
+func probeScope(c transport.Settings, route string, deep bool) string {
+	var hosts []string
+	for _, m := range c.Mirrors {
+		if (route == "" || m.Name == route) && (!deep || m.Release && !m.Disabled) {
+			u, _ := url.Parse(m.Address)
+			hosts = append(hosts, u.Host)
+		}
+	}
+	var scope string
+	count := 1 + len(hosts)
+	if route == "" && proxyEnabled(c) {
+		count++
+		scope = "本次包含 GitHub 直连，直连不使用管理器代理和令牌，可能暴露出口 IP。\n"
+	}
+	if deep {
+		const mib = deepMaxBytes >> 20
+		scope = fmt.Sprintf("逐条读取管理器安装包的开头，测量持续下载速度。共 %d 条线路，每条最多读取 %d MiB，合计最多读取 %d MiB 正文。不会安装或保留文件。\n", count, mib, mib*count) + scope
+	}
+	if len(hosts) > 0 {
+		scope += "第三方镜像：" + strings.Join(hosts, "、") + "。\n"
+	}
+	return scope + "不会更改下载线路，镜像不会收到 GitHub 令牌。"
+}
+
 func (a *desktop) probePanel(request func(string)) {
 	ui.Column().Style(widgets.Card).Children(func() {
 		timings := a.cfg.Timings
+		deep := ui.NewSignal(false)
+		ui.AlertDialog(deep, "开始深度测速？", func() string {
+			return probeScope(a.cfg, "", true)
+		}, ui.AlertButton{Label: "取消"}, ui.AlertButton{Label: "开始深测", OnClick: func() { a.run("深度测速", a.deepProbe) }})
 		widgets.Row(func() {
 			ui.Text("线路测速").Style(widgets.Strong)
 			widgets.Badge("已保存："+probePath(a.cfg), widgets.Blue, widgets.BlueTint)
 			ui.Spacer()
 			a.button("刷新镜像列表", func() { a.run("更新镜像列表", a.refreshMirrors) })
-			ui.PrimaryButton("全部线路测速").Disabled(a.busy).OnClick(func() { request("") })
+			a.button("深度测速", func() { deep.Set(true) })
+			ui.PrimaryButton("全部快速测速").Disabled(a.busy).OnClick(func() { request("") })
 		})
 		if proxyEnabled(a.cfg) {
 			ui.Text("直连行不使用管理器代理和令牌，仅供测速。代理行和镜像使用已保存的网络设置。").Style(widgets.Muted, s.Width(s.Fill))
 		}
 		ui.Text("测速不会切换下载线路，记录不会随更新检查自动刷新。").Style(widgets.Muted, s.Width(s.Fill))
 		if len(timings) == 0 {
-			ui.Text("尚未测速").Style(widgets.Muted)
+			ui.Text("尚未快速测速").Style(widgets.Muted)
 		} else {
 			widgets.Row(func() {
 				if a.cfg.TimingsAt.IsZero() {
-					ui.Text("历史测速 · 时间未知").Style(widgets.Muted)
+					ui.Text("历史快测 · 时间未知").Style(widgets.Muted)
 				} else {
-					ui.Text("上次测速 · " + a.cfg.TimingsAt.Local().Format(time.DateTime)).Style(widgets.Muted)
+					ui.Text("上次快测 · " + a.cfg.TimingsAt.Local().Format(time.DateTime)).Style(widgets.Muted)
 				}
 				ui.Spacer()
 				_, summary := probeSummary(timings)
-				ui.Text("当前记录 · " + strings.TrimPrefix(summary, "测速完成 · ")).Style(widgets.Muted)
+				ui.Text("快测记录 · " + strings.TrimPrefix(summary, "测速完成 · ")).Style(widgets.Muted)
 			})
 		}
 		api := timings["api"]
@@ -353,8 +369,8 @@ func (a *desktop) probePanel(request func(string)) {
 		for _, reason := range probeFailures(timings, a.cfg) {
 			ui.Text("测速时 · "+reason).Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(widgets.Red), s.Background(widgets.RedTint), s.Padding(8, 10), s.Radius(7))
 		}
-		ui.Text("正文速率从首块读完后估算，不代表带宽。自动选路仍按总耗时排序。").Style(widgets.Muted, s.Width(s.Fill))
-		ui.Text("版本和校验值来自官方。第三方镜像仅传输可校验的文件。").Style(widgets.Muted, s.Width(s.Fill))
+		ui.Text("快测均速包含连接、等待和校验；深测速率只估算首块之后的传输速度。").Style(widgets.Muted, s.Width(s.Fill))
+		ui.Text("实际均速和成功率来自近 24 小时的安装与更新。只有「自动选择」会参考下载历史，深测不参与选路。").Style(widgets.Muted, s.Width(s.Fill))
 	})
 }
 
@@ -385,11 +401,15 @@ func (a *desktop) refreshMirrors(ctx context.Context, n *network) (func(), strin
 		if !slices.Equal(list, c.Mirrors) {
 			c.Timings = maps.Clone(c.Timings)
 			c.Downloads = maps.Clone(c.Downloads)
+			c.History = maps.Clone(c.History)
+			c.Deep = maps.Clone(c.Deep)
 			for _, old := range c.Mirrors {
 				if !slices.Contains(list, old) {
 					delete(c.Timings, old.Name+"/release")
 					delete(c.Timings, old.Name+"/raw")
 					delete(c.Downloads, old.Name)
+					delete(c.History, old.Name)
+					delete(c.Deep, old.Name)
 				}
 			}
 			c.Mirrors = list

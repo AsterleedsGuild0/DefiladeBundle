@@ -25,12 +25,12 @@ func TestProbeLegacyHistory(t *testing.T) {
 	a.probeQuota = "HTTP 429：GitHub API 触发次级限流，请在 12:34 后重试 · 匿名，12:34:50 重置，30 秒后重试\nGitHub API（令牌）剩余 4/5000，12:34 重置\nGitHub API（匿名）剩余 0/60，12:34 重置"
 	tt := ui.NewTester(a.view, 940, 640)
 	defer tt.Close()
-	for _, text := range []string{"历史测速 · 时间未知", "不会随更新检查自动刷新", "测速时 · 官方 API：GitHub API 限额已用完", "测速时 · HTTP 429：GitHub API 触发次级限流", "测速时 · GitHub API（令牌）剩余 4/5000", "测速时 · GitHub API（匿名）剩余 0/60"} {
+	for _, text := range []string{"历史快测 · 时间未知", "不会随更新检查自动刷新", "测速时 · 官方 API：GitHub API 限额已用完", "测速时 · HTTP 429：GitHub API 触发次级限流", "测速时 · GitHub API（令牌）剩余 4/5000", "测速时 · GitHub API（匿名）剩余 0/60"} {
 		if !tt.HasText(text) {
 			t.Fatalf("missing historical context: %s", text)
 		}
 	}
-	if tt.HasText("12:34") || tt.HasText("秒后重试") || tt.HasText("尚未测速") {
+	if tt.HasText("12:34") || tt.HasText("秒后重试") || tt.HasText("尚未快速测速") {
 		t.Fatal("an old rate limit was presented as current advice or its measurement was lost")
 	}
 }
@@ -94,13 +94,15 @@ func TestProbeSettingsHistory(t *testing.T) {
 	cfg := defaultSettings()
 	cfg.TimeoutSeconds = 2
 	cfg.Timings = map[string]transport.Measurement{"api": {MS: 23}}
+	cfg.Deep = map[string]transport.Measurement{transport.Only: {MS: 100}}
+	cfg.History = map[string][]transport.Measurement{transport.Only: {{MS: 200}}}
 	cfg.TimingsAt = time.Date(2025, 12, 31, 23, 58, 7, 0, time.UTC)
 	a := newDesktop(cfg)
 	a.page.Set(widgets.Pages[4])
 	a.probeQuota = "GitHub API（匿名）剩余 1/60"
 	tt := ui.NewTester(a.view, 940, 720)
 	defer tt.Close()
-	label := "上次测速 · " + cfg.TimingsAt.Local().Format(time.DateTime)
+	label := "上次快测 · " + cfg.TimingsAt.Local().Format(time.DateTime)
 	must(t, tt.Click("保存设置"))
 	var saved transport.Settings
 	must(t, storage.LoadJSON(configFile(), &saved))
@@ -112,10 +114,10 @@ func TestProbeSettingsHistory(t *testing.T) {
 	must(t, tt.Click("保存设置"))
 	var changed transport.Settings
 	must(t, storage.LoadJSON(configFile(), &changed))
-	if changed.TimeoutSeconds == cfg.TimeoutSeconds || !changed.TimingsAt.IsZero() || len(changed.Timings) != 0 || a.probeQuota != "" {
+	if changed.TimeoutSeconds == cfg.TimeoutSeconds || !changed.TimingsAt.IsZero() || len(changed.Timings) != 0 || changed.Deep != nil || changed.History != nil || a.probeQuota != "" {
 		t.Fatal("changing the request timeout should invalidate all probe history")
 	}
-	if !tt.HasExactText("尚未测速") || tt.HasText(label) || tt.HasText("时间未知") {
+	if !tt.HasExactText("尚未快速测速") || tt.HasText(label) || tt.HasText("时间未知") {
 		t.Fatal("empty results should not display a measurement time")
 	}
 }

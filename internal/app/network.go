@@ -34,7 +34,7 @@ type network struct {
 	// Protect per-job observations, never I/O or callbacks.
 	mu             sync.Mutex
 	blocked        map[string]bool
-	downloads      map[string]transport.Measurement
+	downloads      map[string]*routeDownloads
 	usage          apiQuotas
 	tokenNotice    string
 	repoDenied     map[string]string
@@ -70,6 +70,7 @@ func normalize(c *transport.Settings) {
 		c.NetworkVersion = 1
 	}
 	importOfficialHistory(c)
+	c.History = recentDownloadHistory(c.History, time.Now())
 	c.Mirrors, _ = transport.ParseMirrors(transport.BuiltinMirrors)
 	if b, e := os.ReadFile(filepath.Join(platform.DataDir, "mirrors.json")); e == nil {
 		if list, e := transport.ParseMirrors(b); e == nil {
@@ -114,15 +115,8 @@ func (n *network) routes(raw, kind string) []transport.Endpoint {
 			list = append(list, m)
 		}
 	}
-	if strategy == transport.Automatic {
-		rank := func(m transport.Endpoint) int64 {
-			v := n.cfg.Timings[m.Name+"/"+kind].MS
-			if v <= 0 {
-				return 1 << 50
-			}
-			return v
-		}
-		slices.SortStableFunc(list, func(a, b transport.Endpoint) int { return int(rank(a) - rank(b)) })
+	if strategy == transport.Automatic && len(list) > 1 {
+		n.rankRoutes(list, kind)
 	}
 	return list
 }

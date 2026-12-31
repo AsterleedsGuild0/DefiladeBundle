@@ -37,15 +37,19 @@ type Settings struct {
 	NetworkVersion                    int
 	TimeoutSeconds                    int
 	Timings                           map[string]Measurement
-	TimingsAt                         time.Time              `json:",omitzero"`
-	Downloads                         map[string]Measurement `json:",omitempty"`
-	Comparison                        *RouteComparison       `json:",omitempty"`
+	TimingsAt                         time.Time                `json:",omitzero"`
+	Downloads                         map[string]Measurement   `json:",omitempty"`
+	History                           map[string][]Measurement `json:",omitempty"`
+	Deep                              map[string]Measurement   `json:",omitempty"`
+	Comparison                        *RouteComparison         `json:",omitempty"`
 }
 
 func (c *Settings) ClearTimings() {
 	c.Timings = nil
 	c.TimingsAt = time.Time{}
 	c.Downloads = nil
+	c.History = nil
+	c.Deep = nil
 	c.Comparison = nil
 }
 

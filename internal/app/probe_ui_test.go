@@ -52,7 +52,7 @@ func TestProbeButtonsAndConsent(t *testing.T) {
 	}
 	must(t, tt.Click("请求超时输入框"))
 	tt.Type("2")
-	must(t, tt.Click("全部线路测速"))
+	must(t, tt.Click("全部快速测速"))
 	if a.busy.Peek() || !tt.HasText("one.invalid") || !tt.HasText("two.invalid") || !tt.HasText("可能暴露出口 IP") {
 		t.Fatal("all-route confirmation must precede network access")
 	}
@@ -76,6 +76,13 @@ func TestProbeButtonsAndConsent(t *testing.T) {
 	must(t, tt.Click("取消"))
 	must(t, tt.Click(transport.OfficialProxy+" 测速"))
 	check("api.github.com:443", "raw.githubusercontent.com:443")
+	lastQuick := a.cfg.TimingsAt
+	must(t, tt.Click("深度测速"))
+	must(t, tt.Click("开始深测"))
+	check("api.github.com:443")
+	if !a.cfg.TimingsAt.Equal(lastQuick) || len(a.cfg.Deep) != 0 || a.cfg.Timings["B/raw"].Err == "" {
+		t.Fatal("unavailable deep sample should preserve all previous quick checks")
+	}
 	must(t, tt.Click("保存设置"))
 	check()
 	if a.cfg.TimeoutSeconds == cfg.TimeoutSeconds || a.cfg.Strategy != transport.Only || len(a.cfg.Timings) != 0 {
@@ -95,7 +102,7 @@ func TestProbeOfficialRowActions(t *testing.T) {
 	defer tt.Close()
 	must(t, tt.Click(transport.OfficialDirect+" 测速"))
 	must(t, tt.Click(transport.OfficialProxy+" 测速"))
-	must(t, tt.Click("全部线路测速"))
+	must(t, tt.Click("全部快速测速"))
 	if !slices.Equal(calls, []string{transport.OfficialDirect, transport.Only}) || !tt.HasText("可能暴露出口 IP") || tt.HasText("第三方镜像：") {
 		t.Fatalf("single and batch actions not isolated: %q", calls)
 	}
@@ -125,7 +132,7 @@ func TestProbeOfficialRowsAndDetails(t *testing.T) {
 	a.page.Set(widgets.Pages[4])
 	tt := ui.NewTester(a.view, 940, 1500)
 	defer tt.Close()
-	for _, label := range []string{transport.OfficialDirect, transport.OfficialProxy, "825 ms", "GitHub 官方（直连） · 附件：HTTP 503", "样本不足", "80.0 KiB/s"} {
+	for _, label := range []string{transport.OfficialDirect, transport.OfficialProxy, "825 ms", "GitHub 官方（直连） · 附件：HTTP 503", "未深测", "9.7 KiB/s"} {
 		if !tt.HasText(label) {
 			t.Fatalf("missing comparison or legacy state: %s", label)
 		}
@@ -136,7 +143,7 @@ func TestProbeOfficialRowsAndDetails(t *testing.T) {
 	}
 	must(t, tt.Click("收起"))
 	must(t, tt.Click(transport.OfficialProxy+" 详情"))
-	for _, label := range []string{"HTTP/2.0", "TLS 未单列", "新建连接 2 次", "重定向 1 次", "首块后 4096 字节", "最近一次实际下载", "7.00 MiB/s"} {
+	for _, label := range []string{"HTTP/2.0", "TLS 未单列", "新建连接 2 次", "重定向 1 次", "完整附件 8192 字节", "最近一次实际下载", "4.00 MiB/s"} {
 		if !tt.HasText(label) {
 			t.Fatalf("missing detail: %s", label)
 		}
@@ -151,6 +158,46 @@ func TestProbeOfficialRowsAndDetails(t *testing.T) {
 	must(t, tt.Click("保存设置"))
 	if len(a.cfg.Timings) != 0 || a.cfg.Downloads != nil || tt.HasText("HTTP 503") {
 		t.Fatal("network settings change retained stale comparison or download")
+	}
+}
+
+func TestProbeDeepConsentAndHistory(t *testing.T) {
+	c := defaultSettings()
+	c.Mode, c.Proxy = transport.Custom, "http://proxy.invalid:7890"
+	c.Mirrors = []transport.Endpoint{
+		{Name: "Files", Address: "https://files.invalid/", Release: true},
+		{Name: "Raw", Address: "https://raw.invalid/", Raw: true},
+	}
+	at := time.Now().Add(-time.Minute)
+	c.History = map[string][]transport.Measurement{transport.Only: {
+		{At: at.Add(-25 * time.Hour), Err: "HTTP 503"},
+		{At: at, MS: 2000, ElapsedNS: int64(2 * time.Second), Bytes: 5 << 20},
+		{At: at, Err: "HTTP 503"},
+	}}
+	c.Deep = map[string]transport.Measurement{
+		transport.Only: {At: at, MS: 850, Bytes: 544 << 10, Phases: transport.Phases{BodyNS: int64(250 * time.Millisecond), BodyBytes: 512 << 10}},
+		"Files":        {At: at, Err: "HTTP 503"},
+	}
+	a := newDesktop(c)
+	a.page.Set(widgets.Pages[4])
+	tt := ui.NewTester(a.view, 940, 1200)
+	defer tt.Close()
+	for _, text := range []string{"2.00 MiB/s", "2.50 MiB/s", "50% (1/2)", "尚未快速测速"} {
+		if !tt.HasText(text) {
+			t.Fatalf("missing independent speed or recent success rate: %s", text)
+		}
+	}
+	must(t, tt.Click("深度测速"))
+	if !tt.HasText("3 条线路") || !tt.HasText("最多读取 6 MiB") || !tt.HasText("可能暴露出口 IP") || !tt.HasText("files.invalid") || tt.HasText("raw.invalid") || a.busy.Peek() {
+		t.Fatal("wrong scope or deep test started without consent")
+	}
+	must(t, tt.Click("取消"))
+	if a.busy.Peek() || a.cfg.Deep[transport.Only].Bytes != 544<<10 || a.cfg.Timings != nil {
+		t.Fatal("cancelling deep test changed quick or deep results")
+	}
+	must(t, tt.Click("Files 详情"))
+	if !tt.HasText("深度测速 · HTTP 503") || tt.HasText("最近一次实际下载") {
+		t.Fatal("deep failure missing or mixed with an installation")
 	}
 }
 
@@ -174,6 +221,9 @@ func TestProbeRefreshMirrorsOfficialOnly(t *testing.T) {
 	n.cfg.Mirrors = []transport.Endpoint{{Name: "A", Address: "https://one.invalid/", Raw: true}, {Name: "B", Address: "https://two.invalid/", Raw: true}}
 	n.cfg.Timings = map[string]transport.Measurement{"A/raw": {MS: 10}, "B/raw": {MS: 20}, "api": {MS: 30}}
 	n.cfg.Downloads = map[string]transport.Measurement{"A": {MS: 100}, "B": {MS: 200}}
+	n.cfg.Deep = map[string]transport.Measurement{"A": {MS: 50}, "B": {MS: 60}}
+	at := time.Now().Add(-time.Minute)
+	n.cfg.History = map[string][]transport.Measurement{"A": {{At: at, MS: 70, Bytes: 1024}}, "B": {{At: at, MS: 80, Bytes: 1024}}}
 	a := newDesktop(n.cfg)
 	apply, _, err := a.refreshMirrors(t.Context(), n)
 	must(t, err)
@@ -183,6 +233,9 @@ func TestProbeRefreshMirrorsOfficialOnly(t *testing.T) {
 	normalize(&c)
 	if c.Strategy != transport.Only || len(c.Mirrors) != 2 || c.Mirrors[0].Address != "https://changed.invalid/" || len(c.Timings) != 2 || c.Timings["B/raw"].MS != 20 || c.Timings["api"].MS != 30 {
 		t.Fatal("refreshed mirror list or per-address history not retained")
+	}
+	if len(c.Deep) != 1 || c.Deep["B"].MS != 60 || len(c.History) != 1 || len(c.History["B"]) != 1 || c.History["B"][0].MS != 80 {
+		t.Fatal("mirror refresh leaked old route history or dropped an unchanged result")
 	}
 	if len(c.Downloads) != 1 || c.Downloads["B"].MS != 200 {
 		t.Fatal("refreshed address reused old download results")
