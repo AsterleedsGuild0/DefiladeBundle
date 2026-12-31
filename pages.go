@@ -385,20 +385,19 @@ func (a *desktop) networkPage() {
 		}
 		failure("官方 API", api)
 		columns := func(total, rate, sample, raw string) {
-			ui.Spacer()
 			ui.Text(total).Style(muted, s.Width(85))
 			ui.Text(rate).Style(muted, s.Width(112))
 			ui.Text(sample).Style(muted, s.Width(102))
 			ui.Text(raw).Style(muted, s.Width(82))
 		}
 		row(func() {
-			ui.Text("线路").Style(strong)
+			ui.Text("线路").Style(strong, s.Basis(0), s.Grow(1))
 			columns("附件耗时", "平均下载速率", "样本（字节）", "Raw")
 		})
 		for _, m := range append([]endpoint{{Name: only, Raw: true, Release: true}}, a.cfg.Mirrors...) {
 			asset, raw := timings[m.Name+"/release"], timings[m.Name+"/raw"]
 			row(func() {
-				ui.Text(m.Name).Tooltip(m.Address)
+				ui.Text(m.Name).Style(s.Basis(0), s.Grow(1), s.MinWidth(0), s.SingleLine(true)).Tooltip(m.Name + " " + m.Address)
 				rate, sample := asset.sample(m.Release)
 				columns(asset.latency(m.Release), rate, sample, raw.latency(m.Raw))
 			})

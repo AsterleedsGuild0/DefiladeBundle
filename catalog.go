@@ -312,17 +312,16 @@ func (n *network) latest(ctx context.Context, m mod) (candidate, error) {
 	if m.Provider == "https" {
 		return candidate{Version: m.Version, Name: rawID(m.ID) + ".zip", URL: m.URL, Hash: m.SHA256, Size: m.Size}, nil
 	}
+	best, err := n.githubCandidate(ctx, m)
+	return n.prepareRelease(ctx, m, best, err)
+}
+
+func (n *network) githubCandidate(ctx context.Context, m mod) (candidate, error) {
 	var best candidate
 	for page := 1; ; page++ {
 		b, e := n.metadata(ctx, releasesURL(m.Repo, page))
 		if e != nil {
-			if quota := (*quotaError)(nil); !errors.As(e, &quota) {
-				return best, e
-			}
-			if best = n.withoutAPI(ctx, m); best.URL == "" {
-				return best, e
-			}
-			break
+			return best, e
 		}
 		var list []release
 		if e = json.Unmarshal(b, &list); e != nil {
@@ -339,6 +338,32 @@ func (n *network) latest(ctx context.Context, m mod) (candidate, error) {
 			return candidate{}, errors.New("版本列表过长")
 		}
 	}
+	return best, nil
+}
+
+func (n *network) prepareRelease(ctx context.Context, m mod, best candidate, apiErr error) (candidate, error) {
+	if apiErr == nil {
+		return n.checkRelease(ctx, best)
+	}
+	var quota *quotaError
+	if !errors.As(apiErr, &quota) {
+		return best, apiErr
+	}
+	best = n.withoutAPI(ctx, m)
+	if best.URL == "" {
+		n.fallbackFailed = true
+		return best, apiErr
+	}
+	c, err := n.checkRelease(ctx, best)
+	if err != nil {
+		n.fallbackFailed = true
+	} else {
+		n.fallbackUsed = true
+	}
+	return c, err
+}
+
+func (n *network) checkRelease(ctx context.Context, best candidate) (candidate, error) {
 	if best.URL == "" {
 		return candidate{}, errors.New("暂无兼容附件")
 	}

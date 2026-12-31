@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/egoist/mygo/ui"
 	"io"
 	"net/http"
 	"strings"
@@ -42,6 +43,74 @@ func TestMeasureOfficialPartialFailure(t *testing.T) {
 	}
 }
 
+func TestMeasureReleaseFailure(t *testing.T) {
+	m := official[0]
+	name := strings.ReplaceAll(m.Archive, "{tag}", "v1.2.3")
+	data, err := json.Marshal([]release{{Tag: "v1.2.3", Assets: []artifact{{
+		Name: name, URL: "https://github.com/" + m.Repo + "/releases/download/v1.2.3/" + name, Size: 3,
+	}}}})
+	must(t, err)
+	for _, tc := range []struct {
+		status int
+		body   string
+		reason string
+	}{
+		{200, string(data), "缺少可信 SHA256"},
+		{200, "[]", "暂无兼容附件"},
+		{503, "", "官方 API 不可用"},
+		{403, "", "发布页和本地缓存均未提供可用版本"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			n := fakeNetwork(t, "", func(r *http.Request) (int, http.Header, string) {
+				if r.URL.Host == "api.github.com" {
+					return tc.status, quotaHeaders("0", "60", time.Now().Add(time.Hour)), tc.body
+				}
+				return 404, nil, ""
+			})
+			n.cfg.Mirrors = []endpoint{{Name: "mirror", Release: true}}
+			res := n.measure(t.Context(), true)
+			if api := res["api"]; (api.MS > 0 && api.Err == "") != (tc.status == 200) {
+				t.Fatal(api)
+			}
+			for _, route := range []string{only, "mirror"} {
+				if got := probeReason(res[route+"/release"].Err); got != tc.reason {
+					t.Fatal(route, got)
+				}
+			}
+			if tc.status == 403 && !strings.Contains(strings.Join(n.notices(), ""), tc.reason) {
+				t.Fatal(n.notices())
+			}
+		})
+	}
+}
+
+func TestProbeNarrowWindow(t *testing.T) {
+	cfg := defaultSettings()
+	name := strings.Repeat("长线路名", 12)
+	cfg.Mirrors = []endpoint{{Name: name, Release: true, Raw: true}}
+	cfg.Timings = map[string]measurement{
+		name + "/release": {MS: 1000, Bytes: 123456789, ElapsedNS: int64(time.Second)},
+		name + "/raw":     {Err: "请求超时"},
+	}
+	a := newDesktop(cfg)
+	a.page.Set(pages[4])
+	tt := ui.NewTester(a.view, 940, 640)
+	for _, scale := range []float32{1, 1.5, 2} {
+		tt.SetScale(scale)
+		right := float32(0)
+		for _, label := range []string{name, "1000 ms", "117.74 MiB/s", "123456789", "失败"} {
+			box, ok := tt.Find(label)
+			if !ok || box.W <= 0 || box.X < right || box.X+box.W > 940 {
+				t.Fatalf("scale %v: %s %v after %v", scale, label, box, right)
+			}
+			right = box.X + box.W
+		}
+		if !tt.HasText(name + " · Raw：请求超时") {
+			t.Fatal("missing route failure")
+		}
+	}
+}
+
 func TestMeasureQuotaFallbackSample(t *testing.T) {
 	const body = "release without a declared size"
 	name := strings.ReplaceAll(official[0].Archive, "{tag}", "v1.2.3")
@@ -60,6 +129,9 @@ func TestMeasureQuotaFallbackSample(t *testing.T) {
 	got := n.measure(t.Context(), false)
 	if n.quota == nil || probeReason(got["api"].Err) != n.quota.Error() || got["api"].MS != 0 {
 		t.Fatalf("lost API limit or recovery time: %+v", got)
+	}
+	if !strings.Contains(strings.Join(n.notices(), ""), "已改用发布页或本地缓存") {
+		t.Fatal(n.notices())
 	}
 	if rate, sample := got[only+"/release"].sample(true); rate == "—" || sample != fmt.Sprint(len(body)) {
 		t.Fatalf("missing verified fallback sample: %+v", got)

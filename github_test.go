@@ -128,7 +128,7 @@ func TestGitHubQuota(t *testing.T) {
 	if c, e = n.latest(t.Context(), demo("o/sums")); e != nil || c.Version != "v1.4.0-rc.1" {
 		t.Fatal(c, e)
 	}
-	if calls != 1 || len(n.notices()) != 1 {
+	if calls != 1 || len(n.notices()) != 1 || !strings.Contains(n.notices()[0], "仅部分项目") {
 		t.Fatal(calls, n.notices())
 	}
 	if res := n.measure(t.Context(), false); res["api"].Err == "" {

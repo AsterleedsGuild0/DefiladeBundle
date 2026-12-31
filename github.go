@@ -93,6 +93,8 @@ func (n *network) published(ctx context.Context, m mod) candidate {
 	return candidate{}
 }
 
+const fallbackUnavailable = "发布页和本地缓存均未提供可用版本"
+
 // notices explains reduced GitHub access once per job instead of once per request.
 func (n *network) notices() []string {
 	var out []string
@@ -100,7 +102,15 @@ func (n *network) notices() []string {
 		out = append(out, errToken.Error()+"，已改用匿名请求，请在「网络设置」检查令牌是否过期")
 	}
 	if n.quota != nil {
-		msg := n.quota.Error() + "，暂用发布页和本地缓存的版本信息"
+		msg := n.quota.Error()
+		switch {
+		case n.fallbackUsed && n.fallbackFailed:
+			msg += "，仅部分项目能从发布页或本地缓存取得可用版本"
+		case n.fallbackUsed:
+			msg += "，已改用发布页或本地缓存的版本信息"
+		case n.fallbackFailed:
+			msg += "，" + fallbackUnavailable
+		}
 		if n.cfg.Token == "" && !n.badToken {
 			msg += "，可在「网络设置」填写令牌提高限额"
 		}

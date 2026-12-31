@@ -57,6 +57,8 @@ type network struct {
 	quota     *quotaError
 	usage     apiUsage
 	badToken  bool
+
+	fallbackUsed, fallbackFailed bool
 }
 
 func connect(c settings, progress func(string, float64)) (*network, error) {
@@ -426,12 +428,22 @@ func (n *network) measure(ctx context.Context, all bool) map[string]measurement 
 	d, _ := parseLoader(baseline)
 	raw := candidate{URL: "https://raw.githubusercontent.com/" + loaderRepo + "/" + d.Commit + "/packages/core/files/dfl/RELEASE", Hash: d.Files["dfl/RELEASE"]}
 	start := time.Now()
-	asset, err := n.latest(ctx, official[0])
+	best, apiErr := n.githubCandidate(ctx, official[0])
 	result := map[string]measurement{"api": {MS: max(1, time.Since(start).Milliseconds())}}
-	if n.quota != nil {
-		result["api"] = measurement{Err: n.quota.Error()}
-	} else if err != nil {
-		result["api"] = measurement{Err: probeError(err)}
+	if apiErr != nil {
+		result["api"] = measurement{Err: probeError(apiErr)}
+	}
+	asset, err := n.prepareRelease(ctx, official[0], best, apiErr)
+	var unavailable measurement
+	if err != nil {
+		switch {
+		case n.quota != nil && errors.Is(err, n.quota):
+			unavailable.Err = fallbackUnavailable
+		case apiErr != nil && n.quota == nil:
+			unavailable.Err = "官方 API 不可用"
+		default:
+			unavailable.Err = probeError(err)
+		}
 	}
 	lines := []endpoint{{Name: only, Raw: true, Release: true}}
 	if all {
@@ -450,7 +462,7 @@ func (n *network) measure(ctx context.Context, all bool) map[string]measurement 
 			key := m.Name + "/" + kind
 			if kind == "release" {
 				if err != nil {
-					result[key] = measurement{Err: "官方 API 不可用"}
+					result[key] = unavailable
 					continue
 				}
 				file = asset
