@@ -108,6 +108,7 @@ jobs:
       contents: write
     concurrency: manager-changelog
     env:
+      TZ: Asia/Shanghai
       TAG: ${{ needs.version.outputs.tag }}
       BRANCH: ${{ github.event.repository.default_branch }}
     steps:
@@ -151,5 +152,6 @@ jobs:
             git push origin "HEAD:refs/heads/$BRANCH"
           fi
           if [[ $existing == false ]]; then
+            printf '\n发布时间：%s（北京时间 UTC+8）\n' "$(date '+%Y-%m-%d %H:%M:%S')" >> "$RUNNER_TEMP/notes.md"
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" "${files[@]}"
           fi

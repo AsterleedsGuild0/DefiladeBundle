@@ -37,7 +37,8 @@ foreach ($title in $groups.Keys) {
 
 function Get-Section([string]$Version, [string]$Previous) {
     $ref = "refs/tags/$Version"
-    $date = git show -s --format=%cs "$ref^{commit}" --
+    $timestamp = git show -s --format=%ct "$ref^{commit}" --
+    $date = [DateTimeOffset]::FromUnixTimeSeconds($timestamp).ToOffset([TimeSpan]::FromHours(8)).ToString('yyyy-MM-dd')
     $range = if ($Previous) { "refs/tags/$Previous..$ref" } else { $ref }
     $entries = @{}
     $format = '%s%x00%an%x00%ae%x00%(trailers:key=Co-authored-by,valueonly,unfold,separator=%x00)'

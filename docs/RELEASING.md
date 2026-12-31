@@ -8,6 +8,8 @@ GitHub Actions 的 Manager 工作流执行 Windows 与 Linux x64 测试、便携
 
 发布前自动将完整 `CHANGELOG.md` 写回默认分支（需允许 GitHub Actions 推送），并用当前版本的变更创建 Release。普通推送和手动构建不会写回。重跑不会覆盖已有 Release 的说明。日志按正式标签版本号排序，收录上一正式标签至当前标签的非合并提交，跳过机器人更新日志的提交。`tag` 和 `release` 提交归入「发布」。已知作者显示为 `@用户名`，其他作者保留 Git 署名。提交末尾的 `Co-authored-by` 署名显示为 `(Co-authored: 姓名)`，不展示邮箱。
 
+更新日志的版本日期取标签对应提交的北京时间。Release 正文末尾另列创建发布前的北京时间（UTC+8）。GitHub 页面顶部的时间由平台显示。
+
 本地预览需完整 Git 历史和标签，使用 PowerShell 7.4 或更高版本：`pwsh -File scripts/generate-changelog.ps1 -Tag v2.3.1 -Notes notes.md -OutputPath preview.md`。
 
 客户端直接查询官方 MOD 仓库的 GitHub Releases。保持 ZIP 模板与 `catalog.go` 一致，提供 API 2 `plugin.json`、`main.gd` 和匹配的版本号。上传 `SHA256SUMS.txt`。不要把版本检查所依赖的文件放在公共镜像上。
