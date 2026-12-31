@@ -48,11 +48,11 @@ func TestProbeFailureOrderAndHistory(t *testing.T) {
 		"private-value":                         {Err: "private-value HTTP 401"},
 		"old/release":                           {MS: 23},
 	}
-	failures := probeFailures(cfg.Timings, cfg.Mirrors)
+	failures := probeFailures(cfg.Timings, cfg)
 	want := []string{
 		"官方 API：HTTP 429：GitHub API 触发次级限流",
-		"GitHub 官方 · 附件：官方 API 不可用",
-		"GitHub 官方 · Raw：代理 TLS 握手提前关闭（EOF），请检查节点和 DNS",
+		"GitHub 官方（直连） · 附件：官方 API 不可用",
+		"GitHub 官方（直连） · Raw：代理 TLS 握手提前关闭（EOF），请检查节点和 DNS",
 		"B · Raw：请求超时",
 		"A · 附件：HTTP 503",
 		"未列出的镜像 · Raw：连接提前关闭（EOF）",
@@ -82,7 +82,7 @@ func TestProbeMirrorFailureSummary(t *testing.T) {
 	const name = "github_pat_private\nhttps://private-value@mirror.invalid"
 	mirrors := []transport.Endpoint{{Name: name, Raw: true}}
 	results := map[string]transport.Measurement{name + "/raw": {Err: "域名解析失败"}}
-	if got := probeFailureSummary(probeFailures(results, mirrors)); got != "镜像 1 · Raw：域名解析失败" {
+	if got := probeFailureSummary(probeFailures(results, transport.Settings{Mirrors: mirrors})); got != "镜像 1 · Raw：域名解析失败" {
 		t.Fatalf("unsafe mirror name in status: %q", got)
 	}
 }

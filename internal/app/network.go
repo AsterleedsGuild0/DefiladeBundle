@@ -69,6 +69,7 @@ func normalize(c *transport.Settings) {
 		c.Strategy = transport.Only
 		c.NetworkVersion = 1
 	}
+	importOfficialHistory(c)
 	c.Mirrors, _ = transport.ParseMirrors(transport.BuiltinMirrors)
 	if b, e := os.ReadFile(filepath.Join(platform.DataDir, "mirrors.json")); e == nil {
 		if list, e := transport.ParseMirrors(b); e == nil {
@@ -572,10 +573,24 @@ func (n *network) probe(ctx context.Context, m transport.Endpoint, a candidate, 
 	return result
 }
 func (n *network) measure(ctx context.Context, route string) map[string]transport.Measurement {
-	// An empty route probes the origin first, then every configured mirror.
+	if proxyEnabled(n.cfg) && (route == "" || route == transport.OfficialDirect) {
+		direct, err := newDirectProbe(n.cfg.TimeoutSeconds)
+		if err != nil {
+			return nil
+		}
+		defer direct.client.CloseIdleConnections()
+		direct.progress = n.progress
+		return n.measureTargets(ctx, route, direct)
+	}
+	return n.measureTargets(ctx, route, nil)
+}
+
+func (n *network) measureTargets(ctx context.Context, route string, direct *network) map[string]transport.Measurement {
 	first := transport.Endpoint{Name: transport.Only, Raw: true, Release: true}
-	firstLabel := transport.Only
-	if route != "" && route != transport.Only {
+	firstLabel := officialLabel(n.cfg)
+	if route == transport.OfficialDirect && direct != nil {
+		first.Name, firstLabel = route, route
+	} else if route != "" && route != transport.Only {
 		i := slices.IndexFunc(n.cfg.Mirrors, func(m transport.Endpoint) bool { return m.Name == route })
 		if i < 0 {
 			return nil
@@ -596,7 +611,11 @@ func (n *network) measure(ctx context.Context, route string) map[string]transpor
 	if first.Release {
 		// Mirrors share the official sample and checksum, not an API timing.
 		start := time.Now()
-		best, apiErr := n.githubCandidate(ctx, official[0])
+		metadata := n
+		if route == transport.OfficialDirect {
+			metadata = direct
+		}
+		best, apiErr := metadata.githubCandidate(ctx, official[0])
 		if first.Name == transport.Only {
 			if apiErr != nil {
 				result["api"] = transport.Measurement{Err: probeError(apiErr)}
@@ -605,7 +624,7 @@ func (n *network) measure(ctx context.Context, route string) map[string]transpor
 			}
 		}
 		var err error
-		asset, err = n.prepareRelease(ctx, official[0], best, apiErr)
+		asset, err = metadata.prepareRelease(ctx, official[0], best, apiErr)
 		if err != nil {
 			var q *quotaError
 			switch {
@@ -618,27 +637,51 @@ func (n *network) measure(ctx context.Context, route string) map[string]transpor
 			}
 		}
 	}
-	probe := func(m transport.Endpoint, label string) {
+	probe := func(client *network, m transport.Endpoint, label string) {
 		if m.Release && ctx.Err() == nil {
 			n.progress("测速 · "+label+" / release", -1)
 			v := unavailable
 			if v.Err == "" {
-				v = n.probe(ctx, m, asset, "release")
+				v = client.probe(ctx, m, asset, "release")
 			}
 			result[m.Name+"/release"] = v
 		}
 		if m.Raw && ctx.Err() == nil {
 			n.progress("测速 · "+label+" / raw", -1)
-			result[m.Name+"/raw"] = n.probe(ctx, m, raw, "raw")
+			result[m.Name+"/raw"] = client.probe(ctx, m, raw, "raw")
 		}
 	}
-	probe(first, firstLabel)
+	if route == transport.OfficialDirect {
+		probe(direct, first, firstLabel)
+		return result
+	}
+	if direct != nil {
+		// Both paths measure the same verified attachment. Publish only after
+		// joining so neither the map nor the progress callback needs a lock.
+		var releaseResult, rawResult transport.Measurement
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			releaseResult = unavailable
+			if unavailable.Err == "" && ctx.Err() == nil {
+				releaseResult = direct.probe(ctx, first, asset, "release")
+			}
+			if ctx.Err() == nil {
+				rawResult = direct.probe(ctx, first, raw, "raw")
+			}
+		})
+		probe(n, first, "GitHub 官方（直连和代理）")
+		wg.Wait()
+		result[transport.OfficialDirect+"/release"] = releaseResult
+		result[transport.OfficialDirect+"/raw"] = rawResult
+	} else {
+		probe(n, first, firstLabel)
+	}
 	if route == "" {
 		for i, m := range n.cfg.Mirrors {
 			if ctx.Err() != nil {
 				break
 			}
-			probe(m, probeMirrorLabel(m.Name, i))
+			probe(n, m, probeMirrorLabel(m.Name, i))
 		}
 	}
 	return result

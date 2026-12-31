@@ -10,6 +10,8 @@ import (
 )
 
 const Only = "GitHub 官方"
+const OfficialDirect = "GitHub 官方（直连）"
+const OfficialProxy = "GitHub 官方（代理）"
 const First = "官方优先"
 const Automatic = "自动选择"
 
@@ -63,7 +65,7 @@ func ParseMirrors(b []byte) ([]Endpoint, error) {
 	if json.Unmarshal(b, &list) != nil || len(list.Mirrors) < 1 || len(list.Mirrors) > 12 {
 		return nil, errors.New("镜像清单无效")
 	}
-	seen := map[string]bool{Only: true, First: true, Automatic: true}
+	seen := map[string]bool{Only: true, OfficialDirect: true, OfficialProxy: true, First: true, Automatic: true}
 	var out []Endpoint
 	for _, m := range list.Mirrors {
 		u, e := url.Parse(m.Prefix)
@@ -85,6 +87,7 @@ func (c Settings) Timeout() time.Duration {
 	return time.Duration(c.TimeoutSeconds) * time.Second
 }
 
+// RouteComparison is read once when importing the former comparison panel's history.
 type RouteComparison struct {
 	Configured, Direct Measurement
 }

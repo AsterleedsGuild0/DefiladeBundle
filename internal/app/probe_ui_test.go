@@ -53,7 +53,7 @@ func TestProbeButtonsAndConsent(t *testing.T) {
 	must(t, tt.Click("请求超时输入框"))
 	tt.Type("2")
 	must(t, tt.Click("全部线路测速"))
-	if a.busy.Peek() || !tt.HasText("one.invalid") || !tt.HasText("two.invalid") {
+	if a.busy.Peek() || !tt.HasText("one.invalid") || !tt.HasText("two.invalid") || !tt.HasText("可能暴露出口 IP") {
 		t.Fatal("all-route confirmation must precede network access")
 	}
 	must(t, tt.Click("取消"))
@@ -74,11 +74,8 @@ func TestProbeButtonsAndConsent(t *testing.T) {
 	}
 	must(t, tt.Click("B 重新测速"))
 	must(t, tt.Click("取消"))
-	must(t, tt.Click(transport.Only+" 测速"))
+	must(t, tt.Click(transport.OfficialProxy+" 测速"))
 	check("api.github.com:443", "raw.githubusercontent.com:443")
-	must(t, tt.Click("全部线路测速"))
-	must(t, tt.Click("继续测速"))
-	check("api.github.com:443", "raw.githubusercontent.com:443", "one.invalid:443", "two.invalid:443")
 	must(t, tt.Click("保存设置"))
 	check()
 	if a.cfg.TimeoutSeconds == cfg.TimeoutSeconds || a.cfg.Strategy != transport.Only || len(a.cfg.Timings) != 0 {
@@ -86,13 +83,34 @@ func TestProbeButtonsAndConsent(t *testing.T) {
 	}
 }
 
-func TestProbeComparisonAndDetails(t *testing.T) {
+func TestProbeOfficialRowActions(t *testing.T) {
+	c := defaultSettings()
+	c.Mode, c.Proxy = transport.Custom, "http://proxy.invalid:8080"
+	c.Mirrors = nil
+	a := newDesktop(c)
+	var calls []string
+	tt := ui.NewTester(func() {
+		a.probeControls(ui.NewSignal(c.Strategy), func(route string) { calls = append(calls, route) })
+	}, 1120, 1000)
+	defer tt.Close()
+	must(t, tt.Click(transport.OfficialDirect+" 测速"))
+	must(t, tt.Click(transport.OfficialProxy+" 测速"))
+	must(t, tt.Click("全部线路测速"))
+	if !slices.Equal(calls, []string{transport.OfficialDirect, transport.Only}) || !tt.HasText("可能暴露出口 IP") || tt.HasText("第三方镜像：") {
+		t.Fatalf("single and batch actions not isolated: %q", calls)
+	}
+	must(t, tt.Click("继续测速"))
+	if !slices.Equal(calls, []string{transport.OfficialDirect, transport.Only, ""}) {
+		t.Fatalf("batch not dispatched once: %q", calls)
+	}
+}
+
+func TestProbeOfficialRowsAndDetails(t *testing.T) {
 	before := platform.DataDir
 	platform.DataDir = t.TempDir()
 	defer func() { platform.DataDir = before }()
 	c := defaultSettings()
 	c.Mode, c.Proxy = transport.Custom, "socks5://127.0.0.1:7890"
-	c.Mirrors = []transport.Endpoint{{Name: "Mirror", Address: "https://example.invalid/", Release: true}}
 	at := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 	sample := transport.Measurement{At: at, MS: 825, Bytes: 8192, Phases: transport.Phases{
 		ConnNS: int64(400 * time.Millisecond), TLSUnmeasured: true, FirstByteNS: int64(750 * time.Millisecond),
@@ -100,26 +118,24 @@ func TestProbeComparisonAndDetails(t *testing.T) {
 	}}
 	c.Comparison = &transport.RouteComparison{Configured: sample, Direct: transport.Measurement{At: at, Err: "HTTP 503"}}
 	c.Downloads = map[string]transport.Measurement{transport.Only: {At: at, MS: 2000, Bytes: 8 << 20, Phases: transport.Phases{BodyNS: int64(time.Second), BodyBytes: 7 << 20}}}
-	c.Timings = map[string]transport.Measurement{transport.Only + "/release": sample, "Mirror/release": {MS: 215, Bytes: 2048, ElapsedNS: 215000000}}
-	c.TimingsAt = at
+	c.Timings = map[string]transport.Measurement{"Mirror/release": {MS: 215, Bytes: 2048, ElapsedNS: 215000000}}
+	normalize(&c)
+	c.Mirrors = []transport.Endpoint{{Name: "Mirror", Address: "https://example.invalid/", Release: true}}
 	a := newDesktop(c)
 	a.page.Set(widgets.Pages[4])
 	tt := ui.NewTester(a.view, 940, 1500)
 	defer tt.Close()
-	for _, label := range []string{"SOCKS5 代理 · 总耗时 825 ms", "直连 · HTTP 503", "样本不足", "正文速率 80.0 KiB/s"} {
+	for _, label := range []string{transport.OfficialDirect, transport.OfficialProxy, "825 ms", "GitHub 官方（直连） · 附件：HTTP 503", "样本不足", "80.0 KiB/s"} {
 		if !tt.HasText(label) {
 			t.Fatalf("missing comparison or legacy state: %s", label)
 		}
 	}
-	must(t, tt.Click("官方直连对照"))
-	if a.busy.Peek() || !tt.HasText("可能暴露出口 IP") || !tt.HasText("开始对照") {
-		t.Fatal("direct request needs informed confirmation")
+	must(t, tt.Click(transport.OfficialDirect+" 详情"))
+	if !tt.HasText("不使用管理器代理") || tt.HasText("最近一次实际下载") {
+		t.Fatal("direct path displayed proxy download details")
 	}
-	must(t, tt.Click("取消"))
-	if a.busy.Peek() || a.cfg.Comparison != c.Comparison {
-		t.Fatal("cancelling comparison changed state")
-	}
-	must(t, tt.Click(transport.Only+" 详情"))
+	must(t, tt.Click("收起"))
+	must(t, tt.Click(transport.OfficialProxy+" 详情"))
 	for _, label := range []string{"HTTP/2.0", "TLS 未单列", "新建连接 2 次", "重定向 1 次", "首块后 4096 字节", "最近一次实际下载", "7.00 MiB/s"} {
 		if !tt.HasText(label) {
 			t.Fatalf("missing detail: %s", label)
@@ -133,18 +149,18 @@ func TestProbeComparisonAndDetails(t *testing.T) {
 	must(t, tt.Click("请求超时输入框"))
 	tt.Type("2")
 	must(t, tt.Click("保存设置"))
-	if a.cfg.Comparison != nil || a.cfg.Downloads != nil || tt.HasText("直连 · HTTP 503") {
+	if len(a.cfg.Timings) != 0 || a.cfg.Downloads != nil || tt.HasText("HTTP 503") {
 		t.Fatal("network settings change retained stale comparison or download")
 	}
 }
 
-func TestProbeNoDirectComparisonWhenAlreadyDirect(t *testing.T) {
+func TestProbeDirectOnly(t *testing.T) {
 	a := newDesktop(defaultSettings())
 	a.page.Set(widgets.Pages[4])
 	tt := ui.NewTester(a.view, 940, 900)
 	defer tt.Close()
-	if tt.HasExactText("官方直连对照") {
-		t.Fatal("a direct path should not be compared with itself")
+	if !tt.HasExactText(transport.OfficialDirect) || tt.HasExactText(transport.OfficialProxy) {
+		t.Fatal("direct mode must not offer a proxy route")
 	}
 }
 

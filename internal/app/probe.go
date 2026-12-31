@@ -42,6 +42,8 @@ func (a *desktop) measureRoutes(ctx context.Context, n *network, route string) (
 
 	label := "全部线路"
 	if route == transport.Only {
+		label = officialLabel(n.cfg)
+	} else if route == transport.OfficialDirect {
 		label = route
 	} else if route != "" {
 		for i, m := range n.cfg.Mirrors {
@@ -56,7 +58,7 @@ func (a *desktop) measureRoutes(ctx context.Context, n *network, route string) (
 		summary = "附件 " + asset.Latency(true) + " · 正文速率 " + asset.BodyRate() + " · " + summary
 	}
 	if level != "成功" {
-		summary = probeFailureSummary(probeFailures(res, n.cfg.Mirrors)) + " · " + summary
+		summary = probeFailureSummary(probeFailures(res, n.cfg)) + " · " + summary
 	}
 	if !strings.HasPrefix(summary, label+" · ") {
 		summary = label + " · " + summary
@@ -136,7 +138,7 @@ func probeMirrorLabel(name string, index int) string {
 	return name
 }
 
-func probeFailures(results map[string]transport.Measurement, mirrors []transport.Endpoint) []string {
+func probeFailures(results map[string]transport.Measurement, cfg transport.Settings) []string {
 	pending := make(map[string]string)
 	for key, v := range results {
 		if v.Err != "" {
@@ -159,8 +161,9 @@ func probeFailures(results map[string]transport.Measurement, mirrors []transport
 		add(name+"/raw", label+" · Raw")
 	}
 	add("api", "官方 API")
-	route(transport.Only, transport.Only)
-	for i, m := range mirrors {
+	route(transport.OfficialDirect, transport.OfficialDirect)
+	route(transport.Only, officialLabel(cfg))
+	for i, m := range cfg.Mirrors {
 		if len(pending) == 0 {
 			break
 		}

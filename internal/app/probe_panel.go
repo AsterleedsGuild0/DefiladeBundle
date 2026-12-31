@@ -53,6 +53,7 @@ func probeTable(c transport.Settings, request func(string), busy *ui.Signal[bool
 	})
 	legacy := legacyProbeTime(c)
 	row := func(m transport.Endpoint, name, source string) {
+		official := m.Name == transport.Only || m.Name == transport.OfficialDirect
 		asset, hasAsset := c.Timings[m.Name+"/release"]
 		raw, hasRaw := c.Timings[m.Name+"/raw"]
 		label := "测速"
@@ -73,7 +74,7 @@ func probeTable(c transport.Settings, request func(string), busy *ui.Signal[bool
 		open := ui.NewSignal(false)
 		widgets.Row(func() {
 			ui.Column().Style(s.Basis(0), s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-				ui.Text(name).Style(s.Width(s.Fill), s.SingleLine(true)).Tooltip(source)
+				ui.Text(name).Style(s.Width(s.Fill), s.SingleLine(!official), s.FontSize(14)).Tooltip(source)
 				if measured != "" {
 					ui.Text(measured).Style(widgets.Muted, s.FontSize(12), s.SingleLine(true))
 				}
@@ -92,7 +93,7 @@ func probeTable(c transport.Settings, request func(string), busy *ui.Signal[bool
 				return
 			}
 			ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Gap(7), s.Radius(8), s.Background(widgets.Canvas)).Children(func() {
-				ui.Text(source+" · "+probePath(c)).Style(s.TextColor(widgets.Blue), s.Width(s.Fill))
+				ui.Text(source).Style(s.TextColor(widgets.Blue), s.Width(s.Fill))
 				if hasAsset {
 					phaseDetails("附件", asset)
 				}
@@ -110,10 +111,13 @@ func probeTable(c transport.Settings, request func(string), busy *ui.Signal[bool
 			})
 		})
 	}
-	row(transport.Endpoint{Name: transport.Only, Release: true, Raw: true}, transport.Only, "GitHub 官方 · 不经过第三方下载镜像")
+	if proxyEnabled(c) {
+		row(transport.Endpoint{Name: transport.OfficialDirect, Release: true, Raw: true}, transport.OfficialDirect, "GitHub 官方 · 不使用管理器代理和令牌 · 仅测速")
+	}
+	row(transport.Endpoint{Name: transport.Only, Release: true, Raw: true}, officialLabel(c), "GitHub 官方 · "+probePath(c)+" · 已保存的网络设置")
 	for i, m := range c.Mirrors {
 		u, _ := url.Parse(m.Address)
-		row(m, probeMirrorLabel(m.Name, i), "第三方下载镜像 · "+u.Host)
+		row(m, probeMirrorLabel(m.Name, i), "第三方下载镜像 · "+u.Host+" · "+probePath(c))
 	}
 }
 
@@ -140,19 +144,4 @@ func phaseDetails(kind string, v transport.Measurement) {
 		}
 		ui.Text(fmt.Sprintf("样本 %d 字节 · %s", v.Bytes, window)).Style(widgets.Muted, s.Width(s.Fill))
 	}
-}
-
-func comparisonPanel(path string, pair *transport.RouteComparison) {
-	ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Gap(7), s.Radius(8), s.Background(widgets.Canvas)).Children(func() {
-		ui.Text("官方附件对照 · " + pair.Configured.At.Local().Format(time.DateTime) + " · 不参与选路").Style(widgets.Muted)
-		line := func(label string, v transport.Measurement) {
-			if v.Err != "" {
-				ui.Text(label+" · "+historicalProbeText(probeReason(v.Err))).Style(s.TextColor(widgets.Red), s.Width(s.Fill))
-				return
-			}
-			ui.Text(fmt.Sprintf("%s · 总耗时 %s · 首字节 %s · 正文接收 %s · 正文速率 %s", label, v.Latency(true), phaseTime(v.Phases.FirstByteNS), phaseTime(v.Phases.ReadNS), v.BodyRate())).Style(s.Width(s.Fill))
-		}
-		line(path, pair.Configured)
-		line("直连", pair.Direct)
-	})
 }

@@ -156,7 +156,7 @@ func TestMeasureOfficialPartialFailure(t *testing.T) {
 	must(t, err)
 	apply()
 	for _, message := range []string{a.status.Peek(), a.activity.Peek()[0].Message} {
-		if !strings.Contains(message, "GitHub 官方 · Raw：代理 TLS 握手提前关闭（EOF）") || strings.Contains(message, "socks5://") {
+		if !strings.Contains(message, "GitHub 官方（代理） · Raw：代理 TLS 握手提前关闭（EOF）") || strings.Contains(message, "socks5://") {
 			t.Fatalf("missing Raw failure or redundant proxy advice: %s", message)
 		}
 	}

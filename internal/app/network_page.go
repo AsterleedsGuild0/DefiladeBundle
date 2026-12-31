@@ -267,15 +267,19 @@ func (a *desktop) networkPage() {
 		})
 	})
 
-	confirm := ui.NewSignal(false)
-	var pending string
-	start := func(route string) {
+	a.probeControls(strategy, func(route string) {
 		a.run("线路测速", func(ctx context.Context, n *network) (func(), string, error) {
 			return a.measureRoutes(ctx, n, route)
 		})
-	}
+	})
+}
+
+func (a *desktop) probeControls(strategy *ui.Signal[string], start func(string)) {
+	confirm := ui.NewSignal(false)
+	var pending string
 	request := func(route string) {
-		if route != transport.Only && len(a.cfg.Mirrors) > 0 &&
+		mirrors := route != transport.Only && route != transport.OfficialDirect && len(a.cfg.Mirrors) > 0
+		if route == "" && proxyEnabled(a.cfg) || mirrors &&
 			(routeName(a.cfg.Strategy) == transport.Only || strategy.Peek() == transport.Only) {
 			pending = route
 			confirm.Set(true)
@@ -283,7 +287,7 @@ func (a *desktop) networkPage() {
 		}
 		start(route)
 	}
-	ui.AlertDialog(confirm, "允许访问第三方镜像测速？", func() string {
+	ui.AlertDialog(confirm, "确认测速范围", func() string {
 		var hosts []string
 		for _, m := range a.cfg.Mirrors {
 			if pending == "" || m.Name == pending {
@@ -291,7 +295,14 @@ func (a *desktop) networkPage() {
 				hosts = append(hosts, u.Host)
 			}
 		}
-		return "本次测速将从以下镜像下载样本，不会更改下载线路。GitHub 令牌只发给 api.github.com。\n\n" + strings.Join(hosts, "、")
+		var scope string
+		if pending == "" && proxyEnabled(a.cfg) {
+			scope = "本次包含 GitHub 直连，直连不使用管理器代理和令牌，可能暴露出口 IP。\n"
+		}
+		if len(hosts) > 0 {
+			scope += "第三方镜像：" + strings.Join(hosts, "、") + "。\n"
+		}
+		return scope + "不会更改下载线路，镜像不会收到 GitHub 令牌。"
 	}, ui.AlertButton{Label: "取消"}, ui.AlertButton{Label: "继续测速", OnClick: func() { start(pending) }})
 	ui.Dynamic(func() {
 		a.probeRevision.Get()
@@ -302,25 +313,17 @@ func (a *desktop) networkPage() {
 func (a *desktop) probePanel(request func(string)) {
 	ui.Column().Style(widgets.Card).Children(func() {
 		timings := a.cfg.Timings
-		compare := ui.NewSignal(false)
 		widgets.Row(func() {
 			ui.Text("线路测速").Style(widgets.Strong)
-			widgets.Badge(probePath(a.cfg), widgets.Blue, widgets.BlueTint)
+			widgets.Badge("已保存："+probePath(a.cfg), widgets.Blue, widgets.BlueTint)
 			ui.Spacer()
-			if a.cfg.Mode != transport.Direct {
-				a.button("官方直连对照", func() { compare.Set(true) })
-			}
 			a.button("刷新镜像列表", func() { a.run("更新镜像列表", a.refreshMirrors) })
 			ui.PrimaryButton("全部线路测速").Disabled(a.busy).OnClick(func() { request("") })
 		})
-		ui.AlertDialog(compare, "允许本次对照直连 GitHub？",
-			"将分别通过已保存的网络设置和直连下载同一个官方小附件。直连请求不使用管理器代理，不带令牌，可能暴露出口 IP。不会更改设置或参与自动选路。",
-			ui.AlertButton{Label: "开始对照", OnClick: func() { a.run("官方直连对照", a.compareOfficial) }},
-			ui.AlertButton{Label: "取消"})
-		ui.Text("GitHub 官方和第三方镜像都使用已保存的网络设置。测速记录不会随更新检查自动刷新。").Style(widgets.Muted, s.Width(s.Fill))
-		if pair := a.cfg.Comparison; pair != nil {
-			comparisonPanel(probePath(a.cfg), pair)
+		if proxyEnabled(a.cfg) {
+			ui.Text("直连行不使用管理器代理和令牌，仅供测速。代理行和镜像使用已保存的网络设置。").Style(widgets.Muted, s.Width(s.Fill))
 		}
+		ui.Text("测速不会切换下载线路，记录不会随更新检查自动刷新。").Style(widgets.Muted, s.Width(s.Fill))
 		if len(timings) == 0 {
 			ui.Text("尚未测速").Style(widgets.Muted)
 		} else {
@@ -336,7 +339,7 @@ func (a *desktop) probePanel(request func(string)) {
 			})
 		}
 		api := timings["api"]
-		apiLabel := "官方 API · " + api.Latency(true)
+		apiLabel := "官方 API · " + api.Latency(true) + " · " + probePath(a.cfg)
 		if !api.At.IsZero() && !api.At.Equal(a.cfg.TimingsAt) {
 			apiLabel += " · " + api.At.Local().Format(time.DateTime)
 		}
@@ -347,7 +350,7 @@ func (a *desktop) probePanel(request func(string)) {
 			}
 		}
 		probeTable(a.cfg, request, a.busy)
-		for _, reason := range probeFailures(timings, a.cfg.Mirrors) {
+		for _, reason := range probeFailures(timings, a.cfg) {
 			ui.Text("测速时 · "+reason).Style(s.Width(s.Fill), s.FontSize(13), s.TextColor(widgets.Red), s.Background(widgets.RedTint), s.Padding(8, 10), s.Radius(7))
 		}
 		ui.Text("正文速率从首块读完后估算，不代表带宽。自动选路仍按总耗时排序。").Style(widgets.Muted, s.Width(s.Fill))
