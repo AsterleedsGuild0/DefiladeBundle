@@ -64,7 +64,7 @@ func (a *desktop) loaderPage() {
 		}
 		fold("依赖与文件详情", func() {
 			for _, id := range a.plugins() {
-				if !isSE(id) {
+				if framework(id) == coreID {
 					ui.Text(a.local.Components[id].Name + " 依赖 DFL")
 				}
 			}
@@ -122,7 +122,36 @@ func (a *desktop) loaderPage() {
 			})
 		}
 	})
+	for _, id := range []string{zhID, trainerID} {
+		spec := standalone[id]
+		_, manual := a.manual[id]
+		if a.local.Components[id].Version == "" && !manual {
+			continue
+		}
+		ui.Row().Style(card).Children(func() {
+			tile(pages[1], blue, blueTint)
+			ui.Text(spec.name).Style(strong)
+			ui.Text(spec.loader).Style(muted)
+			ui.Spacer()
+			if manual {
+				badge("未接管", amber, amberTint)
+				return
+			}
+			ui.Text(a.local.Components[id].Version).Style(muted)
+			a.standaloneButton(id)
+			a.button("卸载", func() { a.action(uninstall, id) })
+		})
+	}
 }
+
+func (a *desktop) standaloneButton(id string) {
+	label := "停用"
+	if a.local.Disabled[id] {
+		label = "启用"
+	}
+	a.button(label, func() { a.action(toggleStandalone, id) })
+}
+
 func (a *desktop) toggleButton(id string) {
 	label := "停用"
 	if a.local.Disabled[id] {
@@ -176,11 +205,34 @@ func (a *desktop) cleanup() {
 		if h.Pending || h.Legacy {
 			return
 		}
+		if r := h.Riptide; r.version != "" {
+			ui.Column().Style(card).Children(func() {
+				row(func() {
+					ui.Text("逆潮 RIPTIDE · 安装记录 "+r.version).Style(strong)
+					ui.Spacer()
+					a.button("打开整合包备份", func() {
+						dir, err := checked(a.local.Root, riptideDir)
+						if err == nil {
+							err = mygo.Shell.OpenPath(dir)
+						}
+						if err != nil {
+							a.notify(err.Error())
+						}
+					})
+				})
+				if len(r.mods) > 0 {
+					row(func() {
+						ui.Text(strings.Join(r.mods, "、")).Style(muted, s.Grow(1), s.SingleLine(true))
+						ui.Button(restoreRiptide).Disabled(func() bool { return a.busy.Get() || a.local.Components[seCore].Version == "" }).OnClick(func() { a.action(restoreRiptide) })
+					})
+				}
+			})
+		}
 		for _, op := range []struct {
 			name, desc, key string
 			disabled        bool
 			args            []string
-		}{{removeMods, "保留加载器和个人配置，之后可重新安装。", pages[0], len(ids) == 0, ids}, {restore, "移除受管 MOD 和加载器，恢复原版 DLL，保留个人配置。", pages[2], !h.Ready, slices.Collect(maps.Keys(a.local.Components))}, {clean, "额外删除受管的多人扩容配置，包括你修改过的内容。", "trash", h.Blocked || len(a.local.Files) == 0, nil}} {
+		}{{removeMods, "独立 MOD 连同专用 DLL 移除，保留 DFL、DefiladeSE 和个人配置。", pages[0], len(ids) == 0, ids}, {restore, "移除受管 MOD 和加载器，恢复原版 DLL，保留个人配置。", pages[2], !h.Ready, slices.Collect(maps.Keys(a.local.Components))}, {clean, "额外删除受管的多人扩容配置，包括你修改过的内容。", "trash", h.Blocked || len(a.local.Files) == 0, nil}} {
 			ui.Row().Style(card).Children(func() {
 				if op.name == clean {
 					tile(op.key, red, redTint)

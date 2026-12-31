@@ -58,6 +58,9 @@ func allowed(id, p string) bool {
 	if !safePath(p) {
 		return false
 	}
+	if spec, ok := standalone[id]; ok {
+		return spec.allows(p)
+	}
 	if id == seCore {
 		return p == seDLL || strings.HasPrefix(p, seDir+"core/") || strings.HasPrefix(p, seDir+"ui/")
 	}
@@ -103,12 +106,19 @@ func readStateAt(root, dir string) (state, error) {
 		return state{}, errors.New("安装记录损坏或目录已变更")
 	}
 	for name, f := range s.Files {
+		if spec, ok := standalone[f.ID]; ok && (s.Components[f.ID].Version == "" || f.Original != "" || name == spec.loader && f.Hash != spec.hash) {
+			return state{}, fmt.Errorf("独立 MOD 文件记录无效：%s", name)
+		}
 		if !allowed(f.ID, name) || !validHash(f.Hash) || f.Original != "" && !validHash(f.Original) {
 			return state{}, fmt.Errorf("文件记录无效：%s", name)
 		}
 	}
 	for id, c := range s.Components {
-		if isSE(id) {
+		if spec, ok := standalone[id]; ok {
+			if !validTag(c.Version) || s.Files[spec.loader].ID != id || s.Files[spec.dir+"/"+spec.entry].ID != id || s.Files[spec.dir+"/"+spec.versionFile].ID != id {
+				return state{}, errors.New("独立 MOD 记录无效")
+			}
+		} else if isSE(id) {
 			if id != seCore && !validSEID(rawID(id)) || !validTag(c.Version) || s.Files[seDLL].ID != seCore {
 				return state{}, errors.New("DefiladeSE 记录无效")
 			}
@@ -135,7 +145,7 @@ func readStateAt(root, dir string) (state, error) {
 		}
 	}
 	for id := range s.Disabled {
-		if !isCore(id) || s.Components[id].Version == "" {
+		if !isCore(id) && standalone[id].loader == "" || s.Components[id].Version == "" {
 			return state{}, errors.New("加载器启停记录无效")
 		}
 	}
@@ -282,7 +292,7 @@ func (p *plan) prepare() (journal, error) {
 		}
 		// Restore originals before removing scripts; activate loaders last.
 		order := func(c change) int {
-			if c.Path != dll && c.Path != seDLL {
+			if c.Path != dll && c.Path != seDLL && c.Path != standalone[c.ID].loader {
 				return 0
 			}
 			if p.next.Components[c.ID].Version == "" || p.next.Disabled[c.ID] {

@@ -305,6 +305,9 @@ func (d *directory) rows() (map[string]item, error) {
 	return rows, nil
 }
 func (it item) upgrade(c component, meta modDetails) bool {
+	if c.Source == adoptedSource && isSE(it.Mod.ID) && it.Mod.Name != c.Name {
+		return false
+	}
 	if it.Err != "" || c.Source != it.Mod.Source && c.Source != adoptedSource {
 		return false
 	}

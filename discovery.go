@@ -30,6 +30,11 @@ func findExternal(s state, userRoot string) map[string]externalMod {
 	if s.Root == "" {
 		return found
 	}
+	for id, spec := range standalone {
+		if ext, ok := spec.discover(s, id); ok {
+			found[id] = ext
+		}
+	}
 	if _, managed := s.Components[seCore]; !managed {
 		if data, e := readExternal(s.Root, seDir+"core/DefiladeSE.gd"); e == nil {
 			if version := seVersion.FindSubmatch(data); len(version) == 2 {
@@ -58,9 +63,6 @@ func findExternal(s state, userRoot string) map[string]externalMod {
 				continue
 			}
 			sub := rel + "/" + name
-			if _, tracked := s.Files[sub+"/mod.json"]; tracked && root == s.Root {
-				continue
-			}
 			data, e := readExternal(root, sub+"/mod.json")
 			if os.IsNotExist(e) && depth < 2 {
 				scan(root, sub, depth+1)
@@ -74,7 +76,11 @@ func findExternal(s state, userRoot string) map[string]externalMod {
 			}
 			id := seCore + m.ID
 			if _, managed := s.Components[id]; managed {
-				continue
+				base, rel := s.target(id, pluginDir(id))
+				manifest := s.Files[pluginDir(id)+"/mod.json"]
+				if base != root || rel != sub || manifest.ID != id || manifest.Hash == digest(data) {
+					continue
+				}
 			}
 			if _, exists := found[id]; exists {
 				continue
@@ -125,7 +131,7 @@ func (a *desktop) discoverMods() {
 				a.local = next
 				a.scanGeneration = next.Generation
 				a.health.Set(info)
-				a.record("自动接管", "成功", "已同步 DefiladeSE 安装记录")
+				a.record("自动接管", "成功", "已同步本地 MOD 安装记录")
 			}
 			if err != nil {
 				a.record("自动接管", "提示", err.Error())

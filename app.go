@@ -57,7 +57,7 @@ func newDesktop(c settings) *desktop {
 	d, _ := parseLoader(baseline)
 	a := &desktop{cfg: c, dfl: d, items: map[string]item{}, local: empty(""), picks: map[string]*ui.Signal[bool]{}, page: ui.NewSignal(pages[0]), status: ui.NewSignal("就绪"), game: ui.NewSignal(c.Game), query: ui.NewSignal(""), filter: ui.NewSignal("全部"), busy: ui.NewSignal(false), editing: ui.NewSignal(false), revision: ui.NewSignal(0), progress: ui.NewSignal(-1.0)}
 	a.loaderFilter = ui.NewSignal(allLoaders)
-	a.health = ui.NewSignal(backupInfo{Title: "尚未选择游戏"})
+	a.health = ui.NewSignalFunc(backupInfo{Title: "尚未选择游戏"}, nil)
 	a.activity = ui.NewSignalFunc([]event(nil), nil)
 	a.sourceInfo = map[string]string{}
 	a.cacheSize = ui.NewSignal("计算中")

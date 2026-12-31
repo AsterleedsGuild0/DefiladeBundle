@@ -27,18 +27,27 @@ func isSE(id string) bool    { return strings.HasPrefix(id, seCore) }
 func rawID(id string) string { return strings.TrimPrefix(id, seCore) }
 func isCore(id string) bool  { return id == coreID || id == seCore }
 func framework(id string) string {
+	if _, ok := standalone[id]; ok {
+		return id
+	}
 	if isSE(id) {
 		return seCore
 	}
 	return coreID
 }
 func frameworkName(id string) string {
+	if _, ok := standalone[id]; ok {
+		return standaloneLabel
+	}
 	if isSE(id) {
 		return "DefiladeSE"
 	}
 	return "DFL"
 }
 func pluginDir(id string) string {
+	if spec, ok := standalone[id]; ok {
+		return spec.dir
+	}
 	if isSE(id) {
 		return "mods/" + rawID(id)
 	}
@@ -98,7 +107,7 @@ type bundle struct {
 
 func (s state) expected(name string) string {
 	f := s.Files[name]
-	if (name == dll || name == seDLL) && s.Disabled[f.ID] {
+	if (name == dll || name == seDLL || name == standalone[f.ID].loader) && s.Disabled[f.ID] {
 		return f.Original
 	}
 	return f.Hash

@@ -83,7 +83,7 @@ func (p *plan) adoptCore(ext externalMod) error {
 	return nil
 }
 func (p *plan) recoverSentry() {
-	for _, name := range []string{seDLL, "libsentry_orig.dll"} {
+	for _, name := range []string{seDLL, "libsentry_orig.dll", riptideBackup+seDLL} {
 		f, e := checked(p.old.Root, name)
 		if e != nil {
 			continue
@@ -131,7 +131,7 @@ func inventory(id string, ext externalMod) (map[string]owned, error) {
 		return nil, e
 	}
 	m, e := decodeManifest(data, ext.rel, true)
-	if e != nil || seCore+m.ID != id || !validTag(ext.Version) {
+	if e != nil || seCore+m.ID != id || !validTag(ext.Version) || ext.Version != "v"+strings.TrimPrefix(m.Version, "v") || m.Name != ext.Name {
 		return nil, fmt.Errorf("%s 清单或版本无效", ext.Name)
 	}
 	prefix := pluginDir(id) + "/"
@@ -204,16 +204,54 @@ func inventory(id string, ext externalMod) (map[string]owned, error) {
 	if e != nil {
 		return nil, e
 	}
+	for _, ref := range m.Packs {
+		if files[prefix+ref].ID != id {
+			return nil, fmt.Errorf("%s 缺少资源：%s", ext.Name, ref)
+		}
+	}
+	if m.Entry != nil && *m.Entry != "" && files[prefix+*m.Entry].ID != id ||
+		m.Patches != "" && files[prefix+m.Patches].ID != id ||
+		m.Entry == nil && len(m.Packs) == 0 && m.Patches == "" && files[prefix+"main.gd"].ID != id {
+		return nil, fmt.Errorf("%s 缺少入口或补丁", ext.Name)
+	}
 	if files[prefix+"mod.json"].Hash != digest(data) || packaged != nil && len(packaged) != len(files) {
 		return nil, fmt.Errorf("%s 文件不完整", ext.Name)
 	}
 	return files, nil
 }
 
+func (p *plan) recordMod(id string, ext externalMod, files map[string]owned) {
+	if p.next.Details == nil {
+		p.next.Details = map[string]modDetails{}
+	}
+	if _, tracked := p.old.Components[id]; tracked {
+		maps.DeleteFunc(p.next.Files, func(_ string, f owned) bool { return f.ID == id })
+	}
+	meta := ext.modDetails
+	if ext.root != p.old.Root || ext.rel != pluginDir(id) {
+		meta.Directory = ext.rel
+		meta.UserData = ext.root != p.old.Root
+	}
+	p.next.Details[id] = meta
+	p.next.Components[id] = component{ext.Name, adoptedSource, ext.Version}
+	maps.Copy(p.next.Files, files)
+}
+
 func (p *plan) adoptPlugins(found map[string]externalMod) error {
 	var issues []error
 	pendingMods := maps.Clone(found)
 	delete(pendingMods, seCore)
+	for id, ext := range pendingMods {
+		if _, ok := standalone[id]; ok {
+			delete(pendingMods, id)
+			if err := p.adoptStandalone(id, ext); err != nil {
+				issues = append(issues, err)
+			}
+		}
+	}
+	if len(pendingMods) > 0 && p.next.Components[seCore].Version == "" {
+		return errors.Join(append(issues, errors.New("请先安装 DefiladeSE，再接管已有模组"))...)
+	}
 	for len(pendingMods) > 0 {
 		before := len(pendingMods)
 		for id, ext := range pendingMods {
@@ -229,17 +267,7 @@ func (p *plan) adoptPlugins(found map[string]externalMod) error {
 				issues = append(issues, e)
 				continue
 			}
-			if p.next.Details == nil {
-				p.next.Details = map[string]modDetails{}
-			}
-			meta := ext.modDetails
-			if ext.root != p.old.Root || ext.rel != pluginDir(id) {
-				meta.Directory = ext.rel
-				meta.UserData = ext.root != p.old.Root
-			}
-			p.next.Details[id] = meta
-			p.next.Components[id] = component{ext.Name, adoptedSource, ext.Version}
-			maps.Copy(p.next.Files, files)
+			p.recordMod(id, ext, files)
 		}
 		if len(pendingMods) == before {
 			for _, ext := range pendingMods {
@@ -255,9 +283,6 @@ func (p *plan) adoptPlugins(found map[string]externalMod) error {
 func adoptSE(s state, found map[string]externalMod) (state, error) {
 	if len(found) == 0 && !s.SENeedsOriginal || pending(s.Root) || !s.Migrated && hasLegacy(s.Root) {
 		return s, nil
-	}
-	if s.Components[seCore].Version == "" && found[seCore].Version == "" {
-		return s, errors.New("请先安装 DefiladeSE，再接管已有模组")
 	}
 	var issues error
 	result := s
@@ -282,7 +307,7 @@ func adoptSE(s state, found map[string]externalMod) (state, error) {
 			p.recoverSentry()
 		}
 		issues = p.adoptPlugins(found)
-		if len(p.next.Components) == len(s.Components) && s.SENeedsOriginal == p.next.SENeedsOriginal {
+		if maps.Equal(p.next.Components, s.Components) && maps.Equal(p.next.Files, s.Files) && s.SENeedsOriginal == p.next.SENeedsOriginal {
 			return nil
 		}
 		if e := p.next.dependencies(); e != nil {

@@ -17,6 +17,7 @@ const (
 )
 
 type backupInfo struct {
+	Riptide                         riptideInfo
 	Title, Detail, Date, Size       string
 	Ready, Pending, Legacy, Blocked bool
 }
@@ -32,13 +33,15 @@ func inspectBackup(s state, d loader) backupInfo {
 	if s.Generation == 0 && hasLegacy(s.Root) {
 		return backupInfo{Title: "检测到旧版整合包", Detail: "核对历史版本、插件和原版备份后，自动接管并清理已验证的旧记录。", Legacy: true}
 	}
+	info := backupInfo{Riptide: inspectRiptide(s.Root)}
 	if len(s.Components) == 0 {
+		info.Title, info.Detail = "尚未安装受管 MOD", "无需还原。"
 		if len(s.Files) > 0 {
-			return backupInfo{Title: "仅剩个人配置", Detail: "加载器已移除，可以清理剩余的受管配置。"}
+			info.Title, info.Detail = "仅剩个人配置", "加载器已移除，可以清理剩余的受管配置。"
 		}
-		return backupInfo{Title: "尚未安装受管 MOD", Detail: "无需还原。"}
+		return info
 	}
-	info := backupInfo{Title: "原版备份校验失败", Blocked: true}
+	info.Title, info.Blocked = "原版备份校验失败", true
 	var total int64
 	for h := range originals(s) {
 		f, e := verified(s.Root, h)
@@ -166,6 +169,15 @@ func (p *plan) summary() string {
 		}
 	}
 	var lines []string
+	for _, id := range []string{zhID, trainerID} {
+		if p.next.Components[id].Version != "" && p.old.Disabled[id] != p.next.Disabled[id] {
+			action := "启用"
+			if p.next.Disabled[id] {
+				action = "停用"
+			}
+			lines = append(lines, action+standalone[id].name+" · "+standalone[id].loader)
+		}
+	}
 	for _, id := range []string{coreID, seCore} {
 		if p.next.Components[id].Version == "" {
 			continue

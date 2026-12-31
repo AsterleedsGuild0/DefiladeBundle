@@ -206,7 +206,7 @@ func (p *plan) drop(ids []string, configs bool) error {
 			return e
 		}
 		for id := range p.old.Components {
-			if !isSE(id) && !slices.Contains(ids, id) {
+			if framework(id) == coreID && !slices.Contains(ids, id) {
 				return fmt.Errorf("%s 仍依赖 DFL", id)
 			}
 		}
@@ -299,6 +299,18 @@ func (n *network) build(ctx context.Context, s state, action string, ids []strin
 	if !s.Migrated && hasLegacy(s.Root) {
 		return nil, errors.New("检测到旧整合包，请先接管")
 	}
+	if action == toggleStandalone {
+		return p, p.toggleMod(ids)
+	}
+	if action == restoreRiptide {
+		return p, p.restoreRiptideMods(ctx)
+	}
+	if action == install && slices.ContainsFunc(ids, func(id string) bool { return standalone[id].loader != "" }) {
+		ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return standalone[id].loader != "" })
+		if len(ids) == 0 {
+			return p, nil
+		}
+	}
 	if action == switchMode {
 		return p, p.switchLoaders(ids)
 	}
@@ -323,7 +335,7 @@ func (n *network) build(ctx context.Context, s state, action string, ids []strin
 		}
 	}
 	if slices.ContainsFunc(ids, func(id string) bool {
-		return !isSE(id) && (action != install || s.Components[id].Source != localSource)
+		return framework(id) == coreID && (action != install || s.Components[id].Source != localSource)
 	}) {
 		if e := n.ensureDFL(ctx, p, d, action, ids); e != nil {
 			return nil, e

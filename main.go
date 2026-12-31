@@ -203,6 +203,10 @@ func (a *desktop) mods() {
 		if isCore(id) {
 			continue
 		}
+		if c.Source == adoptedSource && isSE(id) && rows[id].Mod.Name != c.Name {
+			rows[id] = item{Mod: mod{ID: id, Name: c.Name}, Origin: adoptedSource}
+			continue
+		}
 		if c.Source == localSource {
 			rows[id] = item{Mod: mod{ID: id, Name: c.Name}, Origin: localSource}
 		} else if _, ok := rows[id]; !ok && c.Source == adoptedSource {
@@ -220,7 +224,7 @@ func (a *desktop) mods() {
 			ids = append(ids, id)
 		}
 	}
-	loaders := []string{allLoaders, frameworkName(coreID), frameworkName(seCore)}
+	loaders := []string{allLoaders, frameworkName(coreID), frameworkName(seCore), standaloneLabel}
 	counts := map[string]map[string]int{}
 	for _, name := range loaders {
 		counts[name] = map[string]int{}
@@ -316,7 +320,9 @@ func (a *desktop) mods() {
 			ui.Spacer()
 			disabled := func() bool { return a.busy.Get() || len(selected()) == 0 || a.local.Root == "" }
 			ui.Button("卸载所选").Style(s.TextColor(red)).Disabled(disabled).OnClick(func() { a.action(uninstall, selected()...) })
-			ui.PrimaryButton("安装 / 更新所选").Disabled(disabled).OnClick(func() { a.action(install, selected()...) })
+			ui.PrimaryButton("安装 / 更新所选").Disabled(func() bool {
+				return a.busy.Get() || a.local.Root == "" || !slices.ContainsFunc(selected(), func(id string) bool { return standalone[id].loader == "" })
+			}).OnClick(func() { a.action(install, selected()...) })
 		})
 	})
 }
@@ -431,15 +437,25 @@ func (a *desktop) modCard(it item, status string) {
 			})
 			return
 		}
-		switch status {
-		case "可更新":
-			badge(status, amber, amberTint)
-		case "已安装":
-			badge(status, green, greenTint)
-		default:
-			badge(status, s.Palette.TextMuted, rail)
+		if _, independent := standalone[id]; independent {
+			if a.local.Disabled[id] {
+				badge("已停用", amber, amberTint)
+			} else {
+				badge("已启用", green, greenTint)
+			}
+		} else {
+			switch status {
+			case "可更新":
+				badge(status, amber, amberTint)
+			case "已安装":
+				badge(status, green, greenTint)
+			default:
+				badge(status, s.Palette.TextMuted, rail)
+			}
 		}
-		if status == "已安装" {
+		if _, independent := standalone[id]; independent {
+			a.standaloneButton(id)
+		} else if status == "已安装" {
 			ui.Button("卸载").Style(s.Width(76)).Disabled(a.busy).OnClick(func() { a.action(uninstall, id) })
 		} else {
 			label := "安装"
@@ -473,7 +489,7 @@ func (a *desktop) modCard(it item, status string) {
 						mygo.Shell.OpenPath(p)
 					}
 				})
-				if status == "可更新" {
+				if status == "可更新" || standalone[id].loader != "" {
 					m.Item("卸载").OnClick(func() { a.action(uninstall, id) })
 				}
 			}
