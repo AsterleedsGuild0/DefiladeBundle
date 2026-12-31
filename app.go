@@ -117,6 +117,10 @@ func (a *desktop) confirm(title, detail string) bool {
 type job func(context.Context, *network) (func(), string, error)
 
 func (a *desktop) run(label string, fn job) {
+	a.runWith(a.cfg, label, fn)
+}
+
+func (a *desktop) runWith(cfg settings, label string, fn job) {
 	if a.busy.Peek() {
 		return
 	}
@@ -125,7 +129,6 @@ func (a *desktop) run(label string, fn job) {
 	a.status.Set(label)
 	ctx, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
-	cfg := a.cfg
 	go func() {
 		defer cancel()
 		n, e := connect(cfg, func(s string, f float64) { a.host.Post(func() { a.status.Set(s); a.progress.Set(f) }) })

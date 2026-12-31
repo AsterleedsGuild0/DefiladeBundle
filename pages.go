@@ -315,12 +315,19 @@ func (a *desktop) networkPage() {
 	timeout := ui.NewSignal(strconv.Itoa(int(a.cfg.timeout() / time.Second)))
 	mode, addr, user, password, strategy := ui.NewSignal(a.cfg.Mode), ui.NewSignal(a.cfg.Proxy), ui.NewSignal(a.cfg.User), ui.NewSignal(a.cfg.Password), ui.NewSignal(a.cfg.Strategy)
 	token := ui.NewSignal(a.cfg.Token)
-	save := func() bool {
+	type verification struct{ token, message string }
+	result := ui.NewSignal(verification{})
+	draft := func() (settings, bool) {
 		c := a.cfg
+		c.Token = strings.TrimSpace(token.Peek())
+		if issue := tokenIssue(c.Token); issue != "" {
+			a.record("网络设置", "提示", issue)
+			return c, false
+		}
 		seconds, err := strconv.Atoi(strings.TrimSpace(timeout.Peek()))
 		if err != nil || seconds < 1 || seconds > 600 {
 			a.notify("请求超时须为 1–600 秒的整数")
-			return false
+			return c, false
 		}
 		c.TimeoutSeconds = seconds
 		c.Mode = mode.Peek()
@@ -328,9 +335,34 @@ func (a *desktop) networkPage() {
 		c.User = user.Peek()
 		c.Password = password.Peek()
 		c.Strategy = strategy.Peek()
-		c.Token = strings.TrimSpace(token.Peek())
-		if !tokenPattern.MatchString(c.Token) {
-			a.notify("GitHub 令牌含有无效字符")
+		return c, true
+	}
+	verify := func() {
+		c, ok := draft()
+		if !ok {
+			return
+		}
+		if c.Token == "" {
+			a.record("验证令牌", "提示", "请先填写细粒度令牌，留空保存将使用匿名请求")
+			return
+		}
+		result.Set(verification{})
+		a.runWith(c, "验证令牌", func(ctx context.Context, n *network) (func(), string, error) {
+			err := n.verifyToken(ctx)
+			msg := "GitHub 已接受此令牌"
+			if err != nil {
+				msg = probeError(err)
+			}
+			v := verification{c.Token, msg}
+			if quota := n.quotaText(); quota != "" {
+				v.message += " · " + quota
+			}
+			return func() { result.Set(v) }, msg, err
+		})
+	}
+	save := func() bool {
+		c, ok := draft()
+		if !ok {
 			return false
 		}
 		cl, e := httpClient(c)
@@ -405,11 +437,26 @@ func (a *desktop) networkPage() {
 		}).Style(muted)
 		row(func() {
 			ui.Text("GitHub 令牌（可选）").Style(strong)
-			ui.Spacer()
-			ui.Button("创建令牌").Style(flat).OnClick(func() { mygo.Shell.OpenExternal(tokenPage) })
-			ui.TextInput(token).Password(true).Placeholder("github_pat_…").Style(s.Width(300))
+			ui.TextInput(token).Password(true).Placeholder("github_pat_…").Label("GitHub 令牌输入框").Style(s.Basis(0), s.Grow(1), s.MinWidth(0))
+			a.button("验证令牌", verify)
+			ui.Button("创建细粒度令牌").Style(flat).OnClick(func() { mygo.Shell.OpenExternal(tokenPage) })
 		})
-		ui.Text("检查更新使用 GitHub API，匿名时每个 IP 每小时限 60 次，填写令牌后为 5000 次。创建时不要勾选任何权限。令牌保存在系统密钥库，只发送给 api.github.com。").Style(muted)
+		ui.Dynamic(func() {
+			value := strings.TrimSpace(token.Get())
+			switch issue := tokenIssue(value); {
+			case issue != "":
+				ui.Text(issue).Style(muted, s.TextColor(red))
+			case value == "":
+				ui.Text("留空使用匿名额度（每个 IP 每小时 60 次）。仅支持细粒度令牌（Fine-grained PAT）。").Style(muted)
+			default:
+				msg := "细粒度令牌（Fine-grained PAT）· 可先验证再保存"
+				if v := result.Get(); v.token == value {
+					msg = "细粒度令牌 · " + v.message
+				}
+				ui.Text(msg).Style(muted)
+			}
+		})
+		ui.Text("公开仓库无需额外权限。验证不会保存设置；保存后令牌存入系统密钥库，只发给 api.github.com。").Style(muted)
 		row(func() {
 			ui.PrimaryButton("保存设置").Disabled(a.busy).OnClick(func() { save() })
 			a.button("保存并测速", func() {
@@ -422,6 +469,9 @@ func (a *desktop) networkPage() {
 						return nil, "", ctx.Err()
 					}
 					quota := n.quotaText()
+					if n.tokenNotice != "" {
+						quota = strings.TrimSpace(n.tokenNotice + "；已改用匿名请求\n" + quota)
+					}
 					notices := n.notices()
 					return func() {
 						c := a.cfg
@@ -466,7 +516,9 @@ func (a *desktop) networkPage() {
 			}
 		})
 		if a.probeQuota != "" {
-			ui.Text("上次测速 · " + a.probeQuota).Style(muted)
+			for line := range strings.SplitSeq(a.probeQuota, "\n") {
+				ui.Text("上次测速 · " + line).Style(muted)
+			}
 		}
 		failure := func(label string, v measurement) {
 			if v.Err != "" {

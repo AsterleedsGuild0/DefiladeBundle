@@ -55,8 +55,9 @@ type network struct {
 	progress  func(string, float64)
 	blocked   map[string]bool
 	quota     *quotaError
-	usage     apiUsage
-	badToken  bool
+	usage     apiQuotas
+
+	tokenNotice string
 
 	fallbackUsed, fallbackFailed bool
 }
@@ -66,7 +67,15 @@ func connect(c settings, progress func(string, float64)) (*network, error) {
 	if e != nil {
 		return nil, e
 	}
-	return &network{cfg: c, client: client, progress: progress, blocked: map[string]bool{}}, nil
+	// net/http may forward Authorization to subdomains and other ports.
+	redirect := client.CheckRedirect
+	client.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		if !githubAPIChain(r) {
+			r.Header.Del("Authorization")
+		}
+		return redirect(r, via)
+	}
+	return &network{cfg: c, client: client, progress: progress, blocked: map[string]bool{}, tokenNotice: tokenIssue(c.Token)}, nil
 }
 func secureURL(raw string) bool {
 	u, e := url.Parse(raw)
@@ -185,23 +194,21 @@ func (n *network) get(ctx context.Context, addr string, headers http.Header) (*h
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		var ue *url.Error
-		if errors.As(e, &ue) {
-			e = ue.Err
+		if errors.Is(e, context.DeadlineExceeded) {
+			return nil, context.DeadlineExceeded
 		}
-		return nil, fmt.Errorf("%s：%w", req.URL.Hostname(), e)
+		return nil, requestFailure(probeError(e))
 	}
-	if strings.HasPrefix(addr, githubAPI) {
+	api := strings.HasPrefix(addr, githubAPI)
+	if api {
 		n.observeQuota(r)
 	}
 	if r.StatusCode != 200 && r.StatusCode != 304 && r.StatusCode != 206 {
 		r.Body.Close()
-		if strings.HasPrefix(addr, githubAPI) {
-			if e := refused(r, req.Header.Get("Authorization") != ""); e != nil {
-				return nil, e
-			}
+		if api && githubAPIChain(r.Request) {
+			return nil, refused(r, r.Request.Header.Get("Authorization") != "")
 		}
-		return nil, fmt.Errorf("%s HTTP %d，Retry-After: %s", req.URL.Host, r.StatusCode, r.Header.Get("Retry-After"))
+		return nil, fmt.Errorf("%s HTTP %d", req.URL.Hostname(), r.StatusCode)
 	}
 	return r, nil
 }
@@ -226,14 +233,18 @@ func (n *network) metadata(ctx context.Context, addr string) ([]byte, error) {
 		if n.quota != nil {
 			return nil, n.quota
 		}
-		if n.cfg.Token != "" {
+		if n.cfg.Token != "" && n.tokenNotice == "" {
 			h.Set("Authorization", "Bearer "+n.cfg.Token)
 		}
 	}
 	r, e := n.get(ctx, addr, h)
-	if errors.Is(e, errToken) {
-		n.badToken, n.cfg.Token = true, ""
-		return n.metadata(ctx, addr)
+	if e == authFailed || e == accessDenied {
+		n.tokenNotice = e.Error()
+		h.Del("Authorization")
+		r, e = n.get(ctx, addr, h)
+		if e != nil {
+			e = fmt.Errorf("%s；匿名请求失败：%w", n.tokenNotice, e)
+		}
 	}
 	if e != nil {
 		errors.As(e, &n.quota)
