@@ -34,7 +34,7 @@ func (n *network) checkMods(ctx context.Context, rows map[string]item, installed
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if it.Err != "" || it.Registry != nil || it.Mod.Provider == "manual" {
+		if it.Err != "" || it.Registry != nil {
 			continue
 		}
 		if installed != nil && installed(id) {

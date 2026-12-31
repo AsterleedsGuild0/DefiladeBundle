@@ -48,7 +48,6 @@ func TestCheckModsPriorityAndFailures(t *testing.T) {
 		n.progress = func(msg string, _ float64) { progress = append(progress, msg) }
 		rows := batchRows("y", "z", "x", "a", "b")
 		rows["static"] = item{Mod: mod{ID: "static", Name: "static", Provider: "https", URL: "https://example.com/a.zip", Version: "v1.2.0", SHA256: hash, Size: 3}}
-		rows["manual"] = item{Mod: mod{Provider: "manual"}}
 		rows["community"] = item{Registry: &registryRecord{}}
 		rows["conflict"] = item{Err: "来源冲突"}
 		var issues []string
@@ -68,7 +67,7 @@ func TestCheckModsPriorityAndFailures(t *testing.T) {
 		if !strings.Contains(rows["z"].Err, "503") || rows["z"].Latest != (candidate{}) || !slices.Equal(issues, []string{"x：暂无兼容附件", "z：" + rows["z"].Err, "a：暂无兼容附件"}) {
 			t.Fatalf("failed page left a partial candidate or unstable summary: %+v %v", rows["z"], issues)
 		}
-		if rows["b"].Latest.Hash != hash || rows["y"].Latest.Hash != hash || rows["static"].Latest.Version != "v1.2.0" || rows["conflict"].Err != "来源冲突" || rows["manual"].Err != "" || rows["community"].Err != "" {
+		if rows["b"].Latest.Hash != hash || rows["y"].Latest.Hash != hash || rows["static"].Latest.Version != "v1.2.0" || rows["conflict"].Err != "来源冲突" || rows["community"].Err != "" {
 			t.Fatal(rows)
 		}
 	})
