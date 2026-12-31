@@ -163,11 +163,36 @@ func TestSecondaryLimit(t *testing.T) {
 		_, e := n.latest(t.Context(), demo("o/r"))
 		notice := strings.Join(n.notices(), "")
 		if calls != 1 || n.quota == nil || !errors.Is(e, n.quota) || strings.Contains(notice, "匿名") || strings.Contains(notice, "private-value") ||
-			!strings.Contains(notice, fmt.Sprintf("HTTP %d", tc.status)) || !strings.Contains(notice, tc.reason) || probeReason(probeError(e)) != e.Error() {
+			!strings.Contains(notice, fmt.Sprintf("HTTP %d", tc.status)) || !strings.Contains(notice, tc.reason) || probeReason(probeError(e)) != n.quota.summary() {
 			t.Fatal(tc, calls, e, notice)
 		}
 		if tc.header.Get("Retry-After") == "60" && (n.quota.Reset.IsZero() || time.Until(n.quota.Reset) > time.Minute) {
 			t.Fatal(n.quota)
+		}
+	}
+}
+
+func TestGitHubMessageLimitWithoutHeaders(t *testing.T) {
+	for _, tc := range []struct {
+		message   string
+		secondary bool
+	}{
+		{"You have exceeded a secondary rate limit. Please wait a few minutes before you try again.", true},
+		{"API rate limit exceeded for this user.", false},
+	} {
+		calls := 0
+		n := fakeNetwork(t, "github_pat_good", func(r *http.Request) (int, http.Header, string) {
+			calls++
+			return 403, nil, `{"message":"` + tc.message + `"}`
+		})
+		_, e := n.metadata(t.Context(), releasesURL("org/limited", 1))
+		var limit *quotaError
+		if !errors.As(e, &limit) || limit.secondary != tc.secondary || calls != 1 {
+			t.Fatalf("limit retried anonymously or misclassified: calls=%d error=%v", calls, e)
+		}
+		notice := strings.Join(n.notices(), "")
+		if !strings.Contains(notice, tc.message) || !strings.Contains(notice, "org/limited") || strings.Contains(probeError(e), tc.message) {
+			t.Fatalf("unexpected diagnostic: %s / %s", notice, probeError(e))
 		}
 	}
 }
@@ -288,11 +313,14 @@ func TestVerifyTokenRefused(t *testing.T) {
 			if tc.status == 503 {
 				h.Set("Retry-After", "https://example.invalid/private-value")
 			}
-			return tc.status, h, `{"message":"private-value"}`
+			return tc.status, h, `{"message":"GitHub refused this request","other":"private-value"}`
 		})
 		e := n.verifyToken(t.Context())
 		if e == nil || calls != 1 || len(n.notices()) != 0 {
 			t.Fatal(tc, e, calls, n.notices())
+		}
+		if !strings.Contains(e.Error(), "GitHub refused this request") || !strings.Contains(e.Error(), "/user") || strings.Contains(probeError(e), "GitHub refused this request") {
+			t.Fatalf("missing live or unexpected persisted diagnostic: %v / %s", e, probeError(e))
 		}
 		for _, msg := range []string{e.Error(), probeError(e)} {
 			if !strings.Contains(msg, fmt.Sprintf("HTTP %d", tc.status)) || !strings.Contains(msg, tc.reason) ||

@@ -351,11 +351,13 @@ func (a *desktop) networkPage() {
 			err := n.verifyToken(ctx)
 			msg := "GitHub 已接受此令牌"
 			if err != nil {
-				msg = probeError(err)
+				msg = err.Error()
 			}
 			v := verification{c.Token, msg}
-			if quota := n.quotaText(); quota != "" {
-				v.message += " · " + quota
+			if err == nil {
+				if quota := n.quotaText(); quota != "" {
+					v.message += " · " + quota
+				}
 			}
 			return func() { result.Set(v) }, msg, err
 		})
@@ -468,11 +470,11 @@ func (a *desktop) networkPage() {
 					if ctx.Err() != nil {
 						return nil, "", ctx.Err()
 					}
-					quota := n.quotaText()
-					if n.tokenNotice != "" {
-						quota = strings.TrimSpace(n.tokenNotice + "；已改用匿名请求\n" + quota)
-					}
 					notices := n.notices()
+					if n.probeDetail != "" {
+						notices = append(notices, n.probeDetail)
+					}
+					quota := strings.TrimSpace(strings.Join(notices, "\n") + "\n" + n.quotaText())
 					return func() {
 						c := a.cfg
 						c.Timings = res

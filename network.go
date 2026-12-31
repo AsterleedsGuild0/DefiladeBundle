@@ -54,10 +54,13 @@ type network struct {
 	client    *http.Client
 	progress  func(string, float64)
 	blocked   map[string]bool
-	quota     *quotaError
 	usage     apiQuotas
 
-	tokenNotice string
+	tokenNotice    string
+	repoDenied     map[string]string
+	quota          *quotaError
+	anonymousQuota *quotaError
+	probeDetail    string
 
 	fallbackUsed, fallbackFailed bool
 }
@@ -181,6 +184,15 @@ func (n *network) get(ctx context.Context, addr string, headers http.Header) (*h
 	if !secureURL(addr) {
 		return nil, errors.New("只允许无凭据的 HTTPS 地址")
 	}
+	api := strings.HasPrefix(addr, githubAPI)
+	if api {
+		if n.quota != nil {
+			return nil, n.quota
+		}
+		if n.anonymousQuota != nil && headers.Get("Authorization") == "" {
+			return nil, n.anonymousQuota
+		}
+	}
 	req, e := http.NewRequestWithContext(ctx, http.MethodGet, addr, nil)
 	if e != nil {
 		return nil, errors.New("地址错误")
@@ -199,18 +211,45 @@ func (n *network) get(ctx context.Context, addr string, headers http.Header) (*h
 		}
 		return nil, requestFailure(probeError(e))
 	}
-	api := strings.HasPrefix(addr, githubAPI)
 	if api {
 		n.observeQuota(r)
 	}
 	if r.StatusCode != 200 && r.StatusCode != 304 && r.StatusCode != 206 {
-		r.Body.Close()
+		defer r.Body.Close()
 		if api && githubAPIChain(r.Request) {
-			return nil, refused(r, r.Request.Header.Get("Authorization") != "")
+			token := r.Request.Header.Get("Authorization") != ""
+			e = n.refused(r, token)
+			var q *quotaError
+			if !errors.As(e, &q) {
+				n.probeDetail = e.Error()
+			} else if !token && !q.secondary && n.cfg.Token != "" && tokenIssue(n.cfg.Token) == "" {
+				// A repository's anonymous fallback does not spend the token's quota.
+				n.anonymousQuota = q
+			} else {
+				n.quota = q
+			}
+			return nil, e
 		}
 		return nil, fmt.Errorf("%s HTTP %d", req.URL.Hostname(), r.StatusCode)
 	}
 	return r, nil
+}
+
+func githubRepo(path string) string {
+	path, ok := strings.CutPrefix(path, "/repos/")
+	if !ok {
+		return ""
+	}
+	owner, rest, ok := strings.Cut(path, "/")
+	if !ok {
+		return ""
+	}
+	name, _, _ := strings.Cut(rest, "/")
+	repo := path[:len(owner)+1+len(name)]
+	if !repoPattern.MatchString(repo) {
+		return ""
+	}
+	return repo
 }
 
 type cached struct {
@@ -229,25 +268,33 @@ func (n *network) metadata(ctx context.Context, addr string) ([]byte, error) {
 	if loadJSON(path, &prev) == nil && prev.ETag != "" {
 		h.Set("If-None-Match", prev.ETag)
 	}
-	if strings.HasPrefix(addr, githubAPI) {
-		if n.quota != nil {
-			return nil, n.quota
-		}
-		if n.cfg.Token != "" && n.tokenNotice == "" {
+	var repo string
+	if strings.HasPrefix(addr, githubAPI) && n.cfg.Token != "" && n.tokenNotice == "" {
+		path, _, _ := strings.Cut(addr[len(githubAPI)-1:], "?")
+		repo = strings.ToLower(githubRepo(path))
+		if n.repoDenied[repo] == "" {
 			h.Set("Authorization", "Bearer "+n.cfg.Token)
 		}
 	}
 	r, e := n.get(ctx, addr, h)
-	if e == authFailed || e == accessDenied {
-		n.tokenNotice = e.Error()
+	if h.Get("Authorization") != "" && (errors.Is(e, authFailed) || repo != "" && errors.Is(e, accessDenied)) {
+		reason := e.Error()
+		if errors.Is(e, authFailed) {
+			n.tokenNotice = reason
+		} else {
+			if n.repoDenied == nil {
+				n.repoDenied = make(map[string]string)
+			}
+			n.repoDenied[repo] = reason
+		}
+		n.probeDetail = ""
 		h.Del("Authorization")
 		r, e = n.get(ctx, addr, h)
 		if e != nil {
-			e = fmt.Errorf("%s；匿名请求失败：%w", n.tokenNotice, e)
+			e = fmt.Errorf("%s；匿名请求失败：%w", reason, e)
 		}
 	}
 	if e != nil {
-		errors.As(e, &n.quota)
 		return nil, e
 	}
 	defer r.Body.Close()
@@ -436,6 +483,7 @@ func (n *network) probe(ctx context.Context, m endpoint, a candidate, kind strin
 	return result
 }
 func (n *network) measure(ctx context.Context, all bool) map[string]measurement {
+	n.probeDetail = ""
 	d, _ := parseLoader(baseline)
 	raw := candidate{URL: "https://raw.githubusercontent.com/" + loaderRepo + "/" + d.Commit + "/packages/core/files/dfl/RELEASE", Hash: d.Files["dfl/RELEASE"]}
 	start := time.Now()
@@ -447,10 +495,11 @@ func (n *network) measure(ctx context.Context, all bool) map[string]measurement 
 	asset, err := n.prepareRelease(ctx, official[0], best, apiErr)
 	var unavailable measurement
 	if err != nil {
+		var q *quotaError
 		switch {
-		case n.quota != nil && errors.Is(err, n.quota):
+		case errors.As(err, &q):
 			unavailable.Err = fallbackUnavailable
-		case apiErr != nil && n.quota == nil:
+		case apiErr != nil && !errors.As(apiErr, &q):
 			unavailable.Err = "官方 API 不可用"
 		default:
 			unavailable.Err = probeError(err)

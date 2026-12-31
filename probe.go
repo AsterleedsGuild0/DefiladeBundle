@@ -74,7 +74,7 @@ func probeError(err error) string {
 	var failure requestFailure
 	switch {
 	case errors.As(err, &quota):
-		return quota.Error()
+		return quota.summary()
 	case errors.As(err, &failure):
 		return failure.Error()
 	case errors.Is(err, context.Canceled):

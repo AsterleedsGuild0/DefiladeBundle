@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"github.com/egoist/mygo"
 	"golang.org/x/mod/semver"
+	"maps"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -34,7 +36,7 @@ func tokenIssue(token string) string {
 }
 
 const authFailed requestFailure = "HTTP 401：GitHub 令牌认证失败，请检查令牌是否填错、过期或已撤销"
-const accessDenied requestFailure = "HTTP 403：GitHub 访问受限，请检查账号或组织的访问策略"
+const accessDenied requestFailure = "HTTP 403：GitHub 访问受限"
 
 // Only an authenticated 200 from /user verifies a token. Never read or cache the profile.
 func (n *network) verifyToken(ctx context.Context) error {
@@ -59,13 +61,13 @@ func (n *network) verifyToken(ctx context.Context) error {
 		}
 		return requestFailure(probeError(e))
 	}
-	r.Body.Close()
+	defer r.Body.Close()
 	if !githubAPIChain(r.Request) {
 		return requestFailure("令牌验证未收到 GitHub 官方 API 的响应，请检查网络或代理设置")
 	}
 	n.observeQuota(r)
 	if r.StatusCode != http.StatusOK {
-		return refused(r, true)
+		return n.refused(r, true)
 	}
 	return nil
 }
@@ -75,9 +77,14 @@ type quotaError struct {
 	Reset     time.Time
 	status    int
 	secondary bool
+	detail    string
 }
 
 func (e *quotaError) Error() string {
+	return e.summary() + e.detail
+}
+
+func (e *quotaError) summary() string {
 	msg := fmt.Sprintf("HTTP %d：GitHub API ", e.status)
 	if e.secondary {
 		msg += "触发次级限流"
@@ -90,12 +97,22 @@ func (e *quotaError) Error() string {
 	return msg + "，请在 " + e.Reset.Local().Format("15:04") + " 后重试"
 }
 
-func refused(r *http.Response, token bool) error {
+// Only read failed API responses. Keep the cause separate so measurements
+// can persist a local summary without copying server text into settings.
+func (n *network) refused(r *http.Response, token bool) error {
+	message, info := n.githubDetail(r)
+	detail := " · " + info
+	if message != "" {
+		detail += " · " + message
+	}
+	var reason requestFailure
 	switch r.StatusCode {
 	case http.StatusForbidden, http.StatusTooManyRequests:
-		primary := quotaNumber(r.Header, "X-RateLimit-Remaining") == 0
-		if primary || r.StatusCode == http.StatusTooManyRequests || r.Header.Get("Retry-After") != "" {
-			q := &quotaError{status: r.StatusCode, secondary: !primary}
+		lower := strings.ToLower(message)
+		secondary := strings.Contains(lower, "secondary rate limit") || strings.Contains(lower, "abuse detection mechanism")
+		primary := quotaNumber(r.Header, "X-RateLimit-Remaining") == 0 || strings.Contains(lower, "api rate limit exceeded")
+		if primary || secondary || r.StatusCode == http.StatusTooManyRequests || r.Header.Get("Retry-After") != "" {
+			q := &quotaError{status: r.StatusCode, secondary: secondary || !primary, detail: detail}
 			if at := quotaNumber(r.Header, "X-RateLimit-Reset"); primary && at > 0 {
 				q.Reset = time.Unix(at, 0)
 			} else if wait := quotaNumber(r.Header, "Retry-After"); wait >= 0 && wait < 86400 {
@@ -105,17 +122,19 @@ func refused(r *http.Response, token bool) error {
 			}
 			return q
 		}
+		reason = "HTTP 403：GitHub 匿名访问受限"
 		if token {
-			return accessDenied
+			reason = accessDenied
 		}
-		return requestFailure("HTTP 403：GitHub 匿名访问受限，请检查仓库是否公开")
 	case http.StatusUnauthorized:
+		reason = "HTTP 401：GitHub 要求认证，请在「网络设置」填写 Fine-grained PAT"
 		if token {
-			return authFailed
+			reason = authFailed
 		}
-		return requestFailure("HTTP 401：GitHub 要求认证，请在「网络设置」填写 Fine-grained PAT")
+	default:
+		reason = requestFailure(fmt.Sprintf("GitHub API HTTP %d", r.StatusCode))
 	}
-	return requestFailure(fmt.Sprintf("GitHub API HTTP %d，请稍后重试", r.StatusCode))
+	return fmt.Errorf("%w%s", reason, detail)
 }
 func releasesURL(repo string, page int) string {
 	return fmt.Sprintf("%srepos/%s/releases?per_page=100&page=%d", githubAPI, repo, page)
@@ -160,14 +179,20 @@ func (n *network) published(ctx context.Context, m mod) candidate {
 
 const fallbackUnavailable = "发布页和本地缓存均未提供可用版本"
 
-// notices explains reduced GitHub access once per job instead of once per request.
+// Report each denied repository once, even across multiple release pages.
 func (n *network) notices() []string {
 	var out []string
-	if n.tokenNotice != "" {
-		out = append(out, n.tokenNotice+"；已改用匿名请求，可在「网络设置」更换或清除令牌")
+	for _, repo := range slices.Sorted(maps.Keys(n.repoDenied)) {
+		out = append(out, n.repoDenied[repo]+"；仅此仓库改用匿名请求")
 	}
-	if n.quota != nil {
-		msg := n.quota.Error()
+	if n.tokenNotice != "" {
+		out = append(out, n.tokenNotice+"；本轮改用匿名请求，可在「网络设置」更换或清除令牌")
+	}
+	for _, q := range []*quotaError{n.anonymousQuota, n.quota} {
+		if q == nil {
+			continue
+		}
+		msg := q.Error()
 		switch {
 		case n.fallbackUsed && n.fallbackFailed:
 			msg += "，仅部分项目能从发布页或本地缓存取得可用版本"
@@ -176,7 +201,7 @@ func (n *network) notices() []string {
 		case n.fallbackFailed:
 			msg += "，" + fallbackUnavailable
 		}
-		if n.cfg.Token == "" && !n.quota.secondary {
+		if n.cfg.Token == "" && !q.secondary {
 			msg += "，可在「网络设置」填写 Fine-grained PAT 提高限额"
 		}
 		out = append(out, msg)
