@@ -71,6 +71,7 @@ var official = []mod{
 	{ID: "dynamic_teams", Name: "多人扩容", Repo: "AsterleedsGuild0/DefiladeMutiPlayer", Archive: "DefiladeMultiPlayer-{tag}.zip", Provider: "github", Source: "官方", AllowPrerelease: true, DFLApi: 2},
 	{ID: "defilade_optimizer", Name: "性能优化", Repo: "AsterleedsGuild0/DefiladeOptimizer", Archive: "DefiladeOptimizer-{tag}.zip", Provider: "github", Source: "官方", AllowPrerelease: true, DFLApi: 2},
 	{ID: "battle_reports", Name: "战报分析", Repo: "AsterleedsGuild0/Defilade-AAR", Archive: "BattleReports-{tag}.zip", Provider: "github", Source: "官方", AllowPrerelease: true, DFLApi: 2},
+	{ID: "defilade_lobby_ui", Name: "大厅优化", Repo: "AsterleedsGuild0/DefiladeLobbyUI", Archive: "DefiladeLobbyUI-{tag}.zip", Provider: "github", Source: "官方", AllowPrerelease: true, DFLApi: 2},
 }
 var managerMod = mod{Repo: project, Archive: platform.ManagerArchive}
 var tagPattern = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$`)

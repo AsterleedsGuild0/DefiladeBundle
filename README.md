@@ -16,7 +16,7 @@
 ## 第一次安装
 
 1. 关闭游戏，启动管理器，确认自动检测到的目录包含 `Defilade.exe`。
-2. 在「MOD 管理」勾选 [多人扩容](https://github.com/AsterleedsGuild0/DefiladeMutiPlayer)、[性能优化](https://github.com/AsterleedsGuild0/DefiladeOptimizer) 或 [战报分析](https://github.com/AsterleedsGuild0/Defilade-AAR)，点击「安装 / 更新所选」。首次安装 DFL 需要联网。
+2. 在「MOD 管理」勾选 [多人扩容](https://github.com/AsterleedsGuild0/DefiladeMutiPlayer)、[性能优化](https://github.com/AsterleedsGuild0/DefiladeOptimizer)、[战报分析](https://github.com/AsterleedsGuild0/Defilade-AAR) 或 [大厅优化](https://github.com/AsterleedsGuild0/DefiladeLobbyUI)，点击「安装 / 更新所选」。首次安装 DFL 需要联网。
 3. 核对来源、版本和文件变更，确认后再写入。要使用 [DefiladeSE](https://www.nexusmods.com/defilade/mods/3)，可直接导入加载器 ZIP 和 [Low Tide](https://www.nexusmods.com/defilade/mods/338) 等插件，在「加载器管理」中独立启停两个加载器。
 
 ## 模组从哪里来？

@@ -233,6 +233,8 @@ func (a *desktop) modCard(it item, status string) {
 	case "defilade_optimizer":
 		desc = "调整画质与运行性能"
 		fg, bg = widgets.Violet, widgets.PurpleTint
+	case "defilade_lobby_ui":
+		desc = "固定大厅面板，分别滚动席位、房间设置和地图"
 	case "battle_reports":
 		desc = "记录战斗数据，查看战报"
 		fg, bg = widgets.Green, widgets.GreenTint

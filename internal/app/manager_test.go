@@ -153,6 +153,7 @@ func TestRoundTrip(t *testing.T) {
 	must(t, q.drop([]string{"dynamic_teams", "battle_reports"}, false))
 	s = applyPlan(t, q)
 	expect(t, root, "dfl/plugins/defilade_optimizer/main.gd", "defilade_optimizer")
+	expect(t, root, "dfl/plugins/defilade_lobby_ui/main.gd", "defilade_lobby_ui")
 	expect(t, root, teamsConfig, "custom")
 	expect(t, root, report, "prior")
 	expect(t, root, platform.DLL, "loader")
@@ -388,7 +389,7 @@ func TestManagementSourceFilter(t *testing.T) {
 		must(t, tt.Click(pair[0]))
 	}
 	must(t, tt.Click("内置"))
-	if tt.HasText("Low Tide") || !tt.HasText("全部  4") || !tt.HasText("已选 0 / 4") {
+	if tt.HasText("Low Tide") || !tt.HasText("大厅优化") || !tt.HasText("全部  5") || !tt.HasText("已选 0 / 5") {
 		t.Fatal(tt.Texts())
 	}
 	must(t, tt.Click(widgets.Pages[1]))
@@ -429,7 +430,7 @@ func TestLoaderFilter(t *testing.T) {
 	}
 	a.loaderFilter.Set(allLoaders)
 	tt.Frame()
-	if !tt.HasText("Low Tide") || !tt.HasText("全部  5") || tt.HasText("游戏汉化补丁") || tt.HasText("单人训练器") {
+	if !tt.HasText("Low Tide") || !tt.HasText("全部  6") || tt.HasText("游戏汉化补丁") || tt.HasText("单人训练器") {
 		t.Fatal("failed to restore all loaders")
 	}
 }
@@ -438,11 +439,11 @@ func TestNativeSelection(t *testing.T) {
 	a := newDesktop(defaultSettings())
 	tt := ui.NewTester(a.view, 1060, 720)
 	must(t, tt.Click("多人扩容"))
-	if !tt.HasText("已选 1 / 4") {
+	if !tt.HasText("已选 1 / 5") {
 		t.Fatal("wrong selection")
 	}
 	must(t, tt.Click("全选可见项"))
-	if !tt.HasText("已选 4 / 4") || !a.picks[kinds.Hid].Peek() || tt.HasText("单人训练器") {
+	if !tt.HasText("已选 5 / 5") || !a.picks["defilade_lobby_ui"].Peek() || !a.picks[kinds.Hid].Peek() || tt.HasText("单人训练器") {
 		t.Fatal("select all")
 	}
 	for _, page := range widgets.Pages[1:] {

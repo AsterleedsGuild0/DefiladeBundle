@@ -26,6 +26,7 @@ var glyphs = map[string]string{
 	"dynamic_teams":      "M5 8a4 4 0 1 1 8 0a4 4 0 1 1-8 0M2 20c0-8 14-8 14 0M16 4c5 1 5 7 0 8M18 15q4 1 4 5",
 	"defilade_optimizer": "M3 18a10 10 0 1 1 18 0zM12 15l5-6M6 12l1 1M12 8V6",
 	"battle_reports":     "M4 3h16v18H4zM8 17v-4M12 17V7M16 17v-7",
+	"defilade_lobby_ui":  "M3 4h18v16H3zM15 4v16M3 12h12M9 4v16",
 	"safe":               "M12 2l9 4v6q0 6-9 10-9-4-9-10V6zM8 12l3 3 5-6",
 	"trash":              "M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7",
 	"more":               "M4 12h.1M12 12h.1M20 12h.1",
