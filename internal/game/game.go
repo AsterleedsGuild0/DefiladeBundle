@@ -35,13 +35,9 @@ func SteamGames(roots ...string) []string {
 				continue
 			}
 			apps := filepath.Join(lib, "steamapps")
-			dir := "Defilade"
-			b, _ = os.ReadFile(filepath.Join(apps, "appmanifest_"+SteamApp+".acf"))
-			for _, a := range vdf.FindAllStringSubmatch(string(b), -1) {
-				if strings.EqualFold(a[1], "installdir") && SafePath(a[2]) && !strings.Contains(a[2], "/") {
-					dir = a[2]
-					break
-				}
+			dir := installDir(apps)
+			if dir == "" {
+				dir = "Defilade"
 			}
 			p, e := Path(filepath.Join(apps, "common", dir))
 			if e == nil && !slices.ContainsFunc(games, func(g string) bool { return SamePath(g, p) }) {
@@ -51,6 +47,25 @@ func SteamGames(roots ...string) []string {
 	}
 	return games
 }
+func installDir(apps string) string {
+	b, _ := os.ReadFile(filepath.Join(apps, "appmanifest_"+SteamApp+".acf"))
+	for _, a := range vdf.FindAllStringSubmatch(string(b), -1) {
+		if strings.EqualFold(a[1], "installdir") && SafePath(a[2]) && !strings.Contains(a[2], "/") {
+			return a[2]
+		}
+	}
+	return ""
+}
+
+// Discovery accepts a default folder without a manifest; launching by app ID must not.
+func SteamInstall(root string, detected []string) bool {
+	if !slices.ContainsFunc(detected, func(p string) bool { return SamePath(p, root) }) {
+		return false
+	}
+	dir := installDir(filepath.Dir(filepath.Dir(root)))
+	return dir != "" && SamePath(dir, filepath.Base(root))
+}
+
 func SamePath(a, b string) bool { return PathKey(a) == PathKey(b) }
 func Path(input string) (string, error) {
 	p := filepath.Clean(strings.Trim(strings.TrimSpace(input), `"`))

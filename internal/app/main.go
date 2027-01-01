@@ -192,6 +192,7 @@ func (a *desktop) directory() {
 			}
 			if a.local.Root != "" {
 				ui.Button("更改目录").Style(widgets.Flat).Disabled(a.busy).OnClick(func() { a.editing.Set(!a.editing.Peek()); a.game.Set(a.local.Root) })
+				ui.PrimaryButton("启动游戏").Style(s.NoShrink(true)).Tooltip(a.launchHint()).Disabled(a.busy).OnClick(a.launchGame)
 			}
 		})
 		if env := platform.Runtime(a.local.Root); env.Label != "" {

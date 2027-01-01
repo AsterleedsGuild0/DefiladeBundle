@@ -67,10 +67,68 @@ func TestSteam(t *testing.T) {
 	if !slices.Equal(platform.SteamGames(a, b), []string{root}) {
 		t.Fatal("library or deduplication failed")
 	}
+	if !platform.SteamInstall(root, platform.SteamGames(a)) || platform.SteamInstall(root, nil) {
+		t.Fatal("Steam launch must match a detected library")
+	}
+	fallback := filepath.Join(b, "steamapps/common/Defilade")
+	writeFile(t, fallback, platform.Executable, "exe")
+	writeFile(t, fallback, platform.DLL, "dll")
+	must(t, os.Remove(filepath.Join(b, "steamapps/appmanifest_5246700.acf")))
+	if platform.SteamInstall(fallback, platform.SteamGames(a)) {
+		t.Fatal("default directory alone must not trigger Steam")
+	}
 	if _, e := platform.Path(a); e == nil {
 		t.Fatal("accepted non-game folder")
 	}
 }
+func TestLaunchRoutes(t *testing.T) {
+	root := t.TempDir()
+	for _, system := range []string{"windows", "linux"} {
+		for _, err := range []error{nil, errors.New("no handler")} {
+			var uri string
+			msg := startGame(root, true, system, func(target string) error {
+				uri = target
+				return err
+			})
+			if uri != "steam://rungameid/5246700" || !strings.Contains(msg, "Steam") || strings.Contains(msg, "no handler") != (err != nil) {
+				t.Fatal(system, uri, msg)
+			}
+		}
+	}
+	if msg := startGame(root, false, "linux", nil); !strings.Contains(msg, "暂不支持") {
+		t.Fatal(msg)
+	}
+	if msg := startGame(root, false, "windows", nil); !strings.Contains(msg, platform.Executable) {
+		t.Fatal(msg)
+	}
+}
+
+func TestLaunchButton(t *testing.T) {
+	a := newDesktop(defaultSettings())
+	tt := ui.NewTester(a.view, 940, 640)
+	if tt.HasText("启动游戏") {
+		t.Fatal("launch without a selected game")
+	}
+	a.local = empty(t.TempDir())
+	a.invalidate()
+	tt.SetScale(1.5)
+	change, ok := tt.Find("更改目录")
+	launch, found := tt.Find("启动游戏")
+	if !ok || !found || change.X+change.W > launch.X || launch.X+launch.W > 940 {
+		t.Fatal(change, launch)
+	}
+	a.busy.Set(true)
+	tt.Click("启动游戏")
+	if a.status.Peek() != "就绪" {
+		t.Fatal("launched while busy")
+	}
+	a.busy.Set(false)
+	must(t, tt.Click("启动游戏"))
+	if !strings.Contains(a.status.Peek(), platform.Executable) {
+		t.Fatal(a.status.Peek())
+	}
+}
+
 func TestRoundTrip(t *testing.T) {
 	root, p := fixture(t)
 	for _, q := range []string{"version.dll", "BepInEx/plugins/other.dll", "report.zip", report} {
